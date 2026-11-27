@@ -163,8 +163,10 @@ public readonly record struct NightTint(float R, float G, float B)
 {
     public static NightTint Day => new(1f, 1f, 1f);
 
-    // Moonlight's hue relative to its brightness: (0.55, 0.60, 0.72) in sRGB over its luminance, pushed a little bluer.
-    private static readonly (float R, float G, float B) MoonHue = (0.86f, 1.0f, 1.3f);
+    // A light moonlight blue. Diorama's own night hue, (0.55, 0.60, 0.72) in sRGB over its luminance
+    // (0.92, 1.0, 1.2), is too strong here: sand turned the grey-blue of snow at night (user
+    // feedback on 2.9.1, 2026-11-27); this keeps sand warm and snow cool.
+    private static readonly (float R, float G, float B) MoonHue = (0.95f, 1.0f, 1.08f);
 
     /// <summary>The brightness the darkest night can have (the settings' lowest night minimum).</summary>
     private const float DarkestNight = 0.4f;

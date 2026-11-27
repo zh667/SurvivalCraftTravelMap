@@ -63,6 +63,17 @@ public sealed class MapColorGradeTests
     }
 
     [Fact]
+    public void Sand_stays_warm_and_snow_cool_at_night()
+    {
+        var night = NightTint.ForBrightness(0.4f);
+        var sand = MapColorGrade.Apply(new Rgba32(211, 196, 149, 255), TerrainHeightShading.Neutral, 1f, night);
+        var snow = MapColorGrade.Apply(SeasonalTerrainColor.Snow, TerrainHeightShading.Neutral, 1f, night);
+
+        Assert.True(sand.R > sand.B, $"sand should stay warm at night, was {sand}");
+        Assert.True(snow.B > snow.R, $"snow should read cool at night, was {snow}");
+    }
+
+    [Fact]
     public void Night_tint_is_white_by_day_and_moonlight_blue_at_night()
     {
         Assert.Equal(new NightTint(1f, 1f, 1f), NightTint.ForBrightness(1f));
