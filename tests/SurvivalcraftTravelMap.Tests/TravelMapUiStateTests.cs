@@ -1318,7 +1318,7 @@ public sealed class TravelMapRenderModelTests
                 ShowCoordinates: true),
             sink);
 
-        Assert.All(sink.Terrain, terrain => Assert.Equal(new Rgba32(50, 40, 30, 255), terrain.Color));
+        Assert.All(sink.Terrain, terrain => Assert.Equal(TestColors.Graded(new Rgba32(100, 80, 60, 255), 0.5f), terrain.Color));
         Assert.Equal(TravelMapPalette.SurveyCyan, sink.PlayerColor);
         Assert.Equal(TravelMapPalette.HazardAmber, sink.WaypointColor);
         Assert.Equal(TravelMapPalette.SnowText, sink.LabelColor);

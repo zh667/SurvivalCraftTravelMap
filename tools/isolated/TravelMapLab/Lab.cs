@@ -104,6 +104,7 @@ public class Lab : ModLoader
                 "upgrade-old" => UpgradeOld(),
                 "upgrade-new" => UpgradeNew(),
                 "attack" => Attack(),
+                "look" => Look(),
                 _ => Season(),
             }).GetEnumerator();
             if (!script.MoveNext())
@@ -122,6 +123,80 @@ public class Lab : ModLoader
         catch (Exception e)
         {
             Finish(new { passed = false, mode, checks, metrics, notes, error = e.ToString() });
+        }
+    }
+
+    // ---- look: before/after pictures of the map's colours -------------------------------------
+
+    /// <summary>
+    /// Explores a fixed-seed area, then photographs the minimap and the large map by day and by night.
+    /// Nothing is checked beyond the run itself: the pictures are compared between packages by eye.
+    /// </summary>
+    static IEnumerable<bool> Look()
+    {
+        foreach (var x in EnterWorld(Summer)) yield return x;
+        NoteDataRoot();
+        var settings = Field<TravelMapSettings>(Map, "_settings");
+        settings.ShowCreatureMarkers = false;
+        settings.UseDayNightTint = true;
+        var spawn = data.ComponentPlayer.ComponentBody.Position;
+        const int step = 64;
+        for (var dz = -2; dz <= 2; dz++)
+        {
+            for (var dx = -2; dx <= 2; dx++)
+            {
+                Teleport(new Vector3(spawn.X + (dx * step), 120f, spawn.Z + (dz * step)));
+                foreach (var x in Seconds(4)) yield return x;
+            }
+        }
+
+        Teleport(new Vector3(spawn.X, 120f, spawn.Z));
+        foreach (var x in Seconds(6)) yield return x;
+        var info = GameManager.Project.FindSubsystem<SubsystemGameInfo>(true);
+        foreach (var (time, label) in new[] { (TimeOfDayMode.Day, "day"), (TimeOfDayMode.Night, "night") })
+        {
+            info.WorldSettings.TimeOfDayMode = time;
+            foreach (var x in Seconds(3)) yield return x;
+            Shot("look_minimap_" + label);
+            foreach (var zoom in new[] { 0.5f, 0.2f })
+            {
+                var dialog = OpenLargeMap(new Vector2(spawn.X, spawn.Z));
+                var mapSettings = FieldOrNull(dialog, "_settings")!;
+                mapSettings.GetType().GetProperty("LargeMapBlocksPerPixel")!.SetValue(mapSettings, zoom);
+                foreach (var x in Seconds(2)) yield return x;
+                dialog.GetType().GetMethod("ResetToWorld")!.Invoke(dialog, [new System.Numerics.Vector2(spawn.X, spawn.Z)]);
+                foreach (var x in Seconds(5)) yield return x;
+                var size = Window.Size;
+                SettingsManager.ShowGuiInScreenshots = true;
+                SettingsManager.ShowLogoInScreenshots = false;
+                ScreenCaptureManager.Capture(size.X > 0 ? size.X : 1280, size.Y > 0 ? size.Y : 720, $"look_large_{zoom:0.0}_{label}.png");
+                yield return true;
+                CloseLargeMap();
+                foreach (var x in Seconds(1)) yield return x;
+            }
+        }
+
+        metrics["spawn"] = $"{spawn.X:0},{spawn.Y:0},{spawn.Z:0}";
+
+        // Texture colours (2.9.1+): read every block's top texture, vanilla ones too, so run_isolated's caller can
+        // compare them with the bundled palette (a flipped or shifted read shows up as unrelated colours).
+        var colorsType = typeof(TravelMapComponent).Assembly.GetType("SurvivalcraftTravelMap.Map.BlockTextureColors");
+        if (colorsType is not null)
+        {
+            var texture = GameManager.Project.FindSubsystem<SubsystemBlocksTexture>(true).BlocksTexture;
+            var all = (System.Collections.IDictionary)colorsType.GetMethod("Build")!.Invoke(null, [texture, (Func<int, bool>)(_ => false)])!;
+            var sample = new Dictionary<string, int[]>();
+            foreach (System.Collections.DictionaryEntry e in all)
+            {
+                var c = (Rgba32)e.Value!;
+                sample[e.Key.ToString()!] = [c.R, c.G, c.B];
+            }
+
+            metrics["textureColors"] = sample;
+            var source = FieldOrNull(Map, "_terrainMapSource");
+            var used = source?.GetType().GetProperty("TextureColors", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(source) as System.Collections.ICollection;
+            metrics["unlistedBlocksWithTextureColor"] = used?.Count ?? -1;
+            metrics["blocksTextureSize"] = $"{texture.Width}x{texture.Height}";
         }
     }
 

@@ -59,6 +59,15 @@ public interface ITerrainMapSource
     /// ices water where it is above -35. A source that cannot tell treats all water as open sea.
     /// </summary>
     float GetOceanShoreDistance(int x, int z) => float.NegativeInfinity;
+
+    /// <summary>
+    /// A colour for a block the bundled palette does not list (a mod block), from its own texture.
+    /// </summary>
+    bool TryGetBlockTextureColor(int content, out Rgba32 color)
+    {
+        color = default;
+        return false;
+    }
 }
 
 public sealed class TerrainMapSampler
@@ -104,7 +113,7 @@ public sealed class TerrainMapSampler
                 throw new InvalidDataException($"Terrain content {content} is invalid.");
             }
 
-            return CreateGeneratedColor(content);
+            return UnlistedBlockColor(content);
         }
 
         if (!pixel.NeedChangeWithEnvironment)
@@ -255,7 +264,7 @@ public sealed class TerrainMapSampler
             // A missing optional palette entry must not make the whole 16x16 terrain
             // chunk disappear, so give every future positive ID a stable opaque color.
             return new TerrainSample(
-                CreateGeneratedColor(content),
+                UnlistedBlockColor(content),
                 isCrossPlant ? Math.Max(0, topHeight - 1) : topHeight,
                 isCrossPlant,
                 0);
@@ -430,6 +439,9 @@ public sealed class TerrainMapSampler
         (byte)(left.G * right.G / 255),
         (byte)(left.B * right.B / 255),
         (byte)(left.A * right.A / 255));
+
+    private Rgba32 UnlistedBlockColor(int content) =>
+        _terrain.TryGetBlockTextureColor(content, out var color) ? color : CreateGeneratedColor(content);
 
     private static Rgba32 CreateGeneratedColor(int content)
     {

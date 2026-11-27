@@ -757,7 +757,7 @@ public static class TravelMapRenderModel
             return default;
         }
 
-        var tint = Math.Clamp(float.IsFinite(brightness) ? brightness : 1f, 0f, 1f);
+        var tint = NightTint.ForBrightness(brightness);
         var topLeft = transform.ScreenToWorld(Vector2.Zero);
         var topRight = transform.ScreenToWorld(new Vector2(transform.ViewportSize.X, 0f));
         var bottomRight = transform.ScreenToWorld(transform.ViewportSize);
@@ -854,7 +854,7 @@ public static class TravelMapRenderModel
                     transform.WorldToScreen(new Vector2(right, z)),
                     transform.WorldToScreen(new Vector2(right, bottom)),
                     transform.WorldToScreen(new Vector2(x, bottom)),
-                    TerrainHeightShading.Apply(
+                    MapColorGrade.Apply(
                         SeasonalTerrainColor.Resolve(pixel.Color, pixel.Season, MapSeason.Current),
                         pixel.HeightShade,
                         heightShadingStrength,
@@ -951,7 +951,7 @@ public static class TravelMapRenderModel
     private static MapRenderStatistics RenderKnownTiles(
         IExploredMapTileIndexSource source,
         MapTransform transform,
-        float tint,
+        NightTint tint,
         ITravelMapRenderSink sink,
         double minimumX,
         double maximumX,
@@ -1043,7 +1043,7 @@ public static class TravelMapRenderModel
                         transform.WorldToScreen(new Vector2(right, z)),
                         transform.WorldToScreen(new Vector2(right, bottom)),
                         transform.WorldToScreen(new Vector2(x, bottom)),
-                        TerrainHeightShading.Apply(
+                        MapColorGrade.Apply(
                             SeasonalTerrainColor.Resolve(pixel.Color, pixel.Season, MapSeason.Current),
                             pixel.HeightShade,
                             heightShadingStrength,

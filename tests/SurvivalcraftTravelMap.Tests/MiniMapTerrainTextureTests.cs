@@ -99,7 +99,7 @@ public sealed class MiniMapTerrainTextureTests
         var uploaded = model.Update(source, transform, 0f, 0.0);
 
         Assert.True(uploaded);
-        Assert.Equal(new Rgba32(10, 200, 30, 255), GetPixelAtWorld(model, 0, 0));
+        Assert.Equal(TestColors.Graded(new Rgba32(10, 200, 30, 255)), GetPixelAtWorld(model, 0, 0));
     }
 
     [Fact]
@@ -148,7 +148,7 @@ public sealed class MiniMapTerrainTextureTests
         // After the reset frame the player-centered texel must already be filled even though
         // most cells are still pending.
         Assert.True(model.DirtyCellCount > 0);
-        Assert.Equal(source.Color, GetPixelAtWorld(model, 0, 0));
+        Assert.Equal(TestColors.Graded(source.Color), GetPixelAtWorld(model, 0, 0));
     }
 
     [Fact]
@@ -180,7 +180,7 @@ public sealed class MiniMapTerrainTextureTests
         Assert.True(uploaded);
         var expectedTime = time;
         FillCompletely(model, source, transform, ref expectedTime);
-        Assert.Equal(new Rgba32(200, 10, 10, 255), GetPixelAtWorld(model, 0, 0));
+        Assert.Equal(TestColors.Graded(new Rgba32(200, 10, 10, 255)), GetPixelAtWorld(model, 0, 0));
     }
 
     [Fact]
@@ -220,7 +220,7 @@ public sealed class MiniMapTerrainTextureTests
         model.Update(source, moved, 0f, time);
         FillCompletely(model, source, moved, ref time);
 
-        Assert.Equal(new Rgba32(60, 120, 60, 255), GetPixelAtWorld(model, 0, 0));
+        Assert.Equal(TestColors.Graded(new Rgba32(60, 120, 60, 255)), GetPixelAtWorld(model, 0, 0));
         var refilledTexels = source.PixelReads - readsAfterFill;
         var totalTexels = model.TextureSize * (long)model.TextureSize;
         Assert.True(
@@ -260,7 +260,7 @@ public sealed class MiniMapTerrainTextureTests
         model.Update(source, transform, 0f, time);
         FillCompletely(model, source, transform, ref time);
         var flat = GetPixelAtWorld(model, 0, 0);
-        Assert.Equal(source.Color, flat);
+        Assert.Equal(TestColors.Graded(source.Color), flat);
 
         time += 1.0;
         model.Update(source, transform, 1f, time);
@@ -405,10 +405,10 @@ public sealed class MiniMapTerrainTextureTests
         // showing up as a mostly empty screen while a large buffer fills.
         Assert.Equal(0, model.EmptyCellCount);
         Assert.True(model.DirtyCellCount > 0);
-        Assert.Equal(source.Color, GetPixelAtWorld(model, 0, 0));
+        Assert.Equal(TestColors.Graded(source.Color), GetPixelAtWorld(model, 0, 0));
 
         var farCornerX = model.OriginX + model.SpanBlocks - model.TexelBlocks;
-        Assert.Equal(source.Color, GetPixelAtWorld(model, farCornerX, model.OriginZ));
+        Assert.Equal(TestColors.Graded(source.Color), GetPixelAtWorld(model, farCornerX, model.OriginZ));
     }
 
     [Fact]
@@ -451,7 +451,7 @@ public sealed class MiniMapTerrainTextureTests
 
         time += 1.0;
         model.Update(source, transform, 0f, time);
-        Assert.Equal(new Rgba32(9, 9, 9, 255), GetPixelAtWorld(model, 0, 0));
+        Assert.Equal(TestColors.Graded(new Rgba32(9, 9, 9, 255)), GetPixelAtWorld(model, 0, 0));
     }
 
     [Fact]
@@ -513,7 +513,7 @@ public sealed class MiniMapTerrainTextureTests
         }
 
         Assert.Equal(0, model.EmptyCellCount);
-        var carried = source.Color;
+        var carried = TestColors.Graded(source.Color);
         var texelBlocksBefore = model.TexelBlocks;
 
         // Zoom out far enough that the old domain cannot cover the viewport: the rebuild is not
@@ -538,7 +538,7 @@ public sealed class MiniMapTerrainTextureTests
             model.Update(source, zoomedOut, 0f, time);
         }
 
-        Assert.Equal(new Rgba32(1, 2, 3, 255), GetPixelAtWorld(model, 0, 0));
+        Assert.Equal(TestColors.Graded(new Rgba32(1, 2, 3, 255)), GetPixelAtWorld(model, 0, 0));
     }
 
     [Fact]
@@ -672,7 +672,7 @@ public sealed class MiniMapTerrainTextureTests
 
         Assert.Equal(0, model.DirtyCellCount);
         Assert.True(uploads > 0, "the map was never handed to the GPU");
-        Assert.Equal(source.Color, GetPixelAtWorld(model, 0, 0));
+        Assert.Equal(TestColors.Graded(source.Color), GetPixelAtWorld(model, 0, 0));
     }
 
     [Fact]

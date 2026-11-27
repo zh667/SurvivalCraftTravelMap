@@ -662,6 +662,7 @@ public sealed class TravelMapComponent : Component, IUpdateable
             {
                 var terrainSource = new SurvivalcraftTerrainMapSource(Terrain);
                 _terrainMapSource = terrainSource;
+                terrainSource.TextureColors = BuildBlockTextureColors();
                 var sampler = new TerrainMapSampler(terrainSource, stream);
                 _explorationRecorder = new ExplorationRecorder(sampler, _tileStore);
                 _caveSampler = new CaveMapSampler(terrainSource, sampler);
@@ -673,6 +674,23 @@ public sealed class TravelMapComponent : Component, IUpdateable
         catch (Exception exception) when (exception is IOException or InvalidDataException)
         {
             Engine.Log.Warning($"[TravelMap] Terrain map colors could not be loaded: {exception.Message}");
+        }
+    }
+
+    private IReadOnlyDictionary<int, Rgba32> BuildBlockTextureColors()
+    {
+        try
+        {
+            var colors = BlockTextureColors.Build(
+                Project.FindSubsystem<SubsystemBlocksTexture>()?.BlocksTexture,
+                content => content <= BlockPixelData.MaximumBlockIndex);
+            Engine.Log.Information($"[TravelMap] Texture colours for {colors.Count} blocks outside the palette");
+            return colors;
+        }
+        catch (Exception exception)
+        {
+            Engine.Log.Warning($"[TravelMap] Block texture colours unavailable: {exception.Message}");
+            return new Dictionary<int, Rgba32>();
         }
     }
 

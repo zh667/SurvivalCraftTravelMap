@@ -8,6 +8,7 @@ upgrade-old / upgrade-new: run upgrade-old (plugin edition: with an older packag
 with the current package, the lab cannot load next to an older build there), then upgrade-new with the current one; both
 use the same runtime, and upgrade-new reopens the world upgrade-old saved. upgrade-new also checks that the map cache moved
 from the old directory-name key to the path key (the multiplayer run moves its cache to the old key first).
+look: photographs the minimap and the large map by day and by night in a fixed-seed world, for comparing packages.
 attack: a creature hits the player in a challenging world (the Ghoul mod's corpse head with --extra <ghoul>, else a wolf).
 Every run lists %LOCALAPPDATA%/Survivalcraft/SurvivalcraftTravelMap (read-only) before and after and fails on any change:
 the lab redirects data:/ into the runtime (isolated-data/) on both editions.
@@ -177,7 +178,7 @@ def snapshot_user_data():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--mode', choices=['season', 'touch', 'markers', 'shading', 'upgrade-old', 'upgrade-new', 'attack'], required=True)
+    ap.add_argument('--mode', choices=['season', 'touch', 'markers', 'shading', 'upgrade-old', 'upgrade-new', 'attack', 'look'], required=True)
     ap.add_argument('--source', choices=SOURCES, default='1.9.3.1')
     ap.add_argument('--package')
     ap.add_argument('--label', default='')

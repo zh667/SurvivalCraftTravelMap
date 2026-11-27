@@ -6,6 +6,12 @@ public sealed class SurvivalcraftTerrainMapSource(SubsystemTerrain terrain) : IT
 {
     private readonly SubsystemTerrain _terrain = terrain ?? throw new ArgumentNullException(nameof(terrain));
 
+    /// <summary>Texture colours of blocks the palette does not list; see <see cref="BlockTextureColors"/>.</summary>
+    internal IReadOnlyDictionary<int, Rgba32> TextureColors { get; set; } = new Dictionary<int, Rgba32>();
+
+    public bool TryGetBlockTextureColor(int content, out Rgba32 color) =>
+        TextureColors.TryGetValue(content, out color);
+
     public bool IsColumnReady(int x, int z) =>
         _terrain.Terrain.GetChunkAtCell(x, z) is { State: TerrainChunkState.Valid };
 

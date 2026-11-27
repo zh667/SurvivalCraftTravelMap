@@ -336,7 +336,7 @@ public sealed class SeasonalMapTests : IDisposable
         }
 
         var center = TexelAt(model, 32, 32);
-        Assert.Equal(Grass, center);
+        Assert.Equal(TestColors.Graded(Grass), center);
 
         season = DeepWinter;
         model.Update(source, transform, 0f, time += 1.0);
@@ -346,7 +346,7 @@ public sealed class SeasonalMapTests : IDisposable
             model.Update(source, transform, 0f, time += 1.0);
         }
 
-        Assert.Equal(SeasonalTerrainColor.Snow, TexelAt(model, 32, 32));
+        Assert.Equal(TestColors.Graded(SeasonalTerrainColor.Snow), TexelAt(model, 32, 32));
     }
 
     // ---- helpers -----------------------------------------------------------------------------

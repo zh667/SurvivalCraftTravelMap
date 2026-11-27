@@ -1256,11 +1256,11 @@ internal sealed class MiniMapTerrainTextureModel
                 // Bake relief shading at full brightness; the day/night tint is applied per frame
                 // by the widget as a vertex color, so light changes never invalidate this cache.
                 _pixels[rowIndex + x] = found
-                    ? TerrainHeightShading.Apply(
+                    ? MapColorGrade.Apply(
                         SeasonalTerrainColor.Resolve(pixel.Color, pixel.Season, _fillSeason),
                         pixel.HeightShade,
                         strength,
-                        1f)
+                        NightTint.Day)
                     : default;
             }
         }
@@ -1297,11 +1297,11 @@ internal sealed class MiniMapTerrainTextureModel
             {
                 var worldX = (int)(cellWorldX + ((long)blockX * texelBlocks));
                 var color = session.TryGetExploredTerrainPixel(worldX, worldZ, out var pixel)
-                    ? TerrainHeightShading.Apply(
+                    ? MapColorGrade.Apply(
                         SeasonalTerrainColor.Resolve(pixel.Color, pixel.Season, _fillSeason),
                         pixel.HeightShade,
                         strength,
-                        1f)
+                        NightTint.Day)
                     : default;
                 for (var z = 0; z < CoarseFactor; z++)
                 {

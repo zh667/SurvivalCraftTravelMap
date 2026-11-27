@@ -383,6 +383,27 @@ public sealed class TerrainMapSamplerTests
     }
 
     [Fact]
+    public void Modded_content_takes_its_texture_colour_when_the_game_has_one()
+    {
+        var source = new FakeTerrainMapSource(topHeight: 64, defaultContent: 300);
+        source.TextureColors[300] = new Rgba32(90, 70, 50, 255);
+        var sampler = new TerrainMapSampler(source, CreatePixelData());
+
+        Assert.Equal(new Rgba32(90, 70, 50, 255), sampler.Sample(5, 5));
+        Assert.Equal(new Rgba32(90, 70, 50, 255), sampler.SampleContent(300, 5, 64, 5));
+    }
+
+    [Fact]
+    public void Palette_blocks_ignore_texture_colours()
+    {
+        var source = new FakeTerrainMapSource(topHeight: 64, defaultContent: 7);
+        source.TextureColors[7] = new Rgba32(9, 9, 9, 255);
+        var sampler = new TerrainMapSampler(source, CreatePixelData());
+
+        Assert.Equal(new Rgba32(1, 2, 3, 255), sampler.Sample(5, 5));
+    }
+
+    [Fact]
     public void Chunk_with_future_modded_content_is_sampled_completely()
     {
         var source = new FakeTerrainMapSource(topHeight: 64, defaultContent: 263);
@@ -669,6 +690,11 @@ internal sealed class FakeTerrainMapSource(
     internal HashSet<int> CrossPlantContents { get; } = [];
 
     internal Func<int, int, int, Rgba32?>? EnvironmentColor { get; init; }
+
+    internal Dictionary<int, Rgba32> TextureColors { get; } = [];
+
+    public bool TryGetBlockTextureColor(int content, out Rgba32 color) =>
+        TextureColors.TryGetValue(content, out color);
 
     internal void SetContent(int x, int y, int z, int content) => _contents[(x, y, z)] = content;
 

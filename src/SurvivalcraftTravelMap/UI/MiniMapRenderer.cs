@@ -747,8 +747,13 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
                 _settings.UseDayNightTint ? _brightness() : 1f,
                 0f,
                 1f);
-            var tintByte = (byte)MathF.Round(brightness * byte.MaxValue);
-            var tint = new Color(tintByte, tintByte, tintByte, byte.MaxValue);
+            // Moonlight blue toward night rather than plain grey (see NightTint).
+            var night = NightTint.ForBrightness(brightness);
+            var tint = new Color(
+                (byte)MathF.Round(night.R * byte.MaxValue),
+                (byte)MathF.Round(night.G * byte.MaxValue),
+                (byte)MathF.Round(night.B * byte.MaxValue),
+                byte.MaxValue);
             for (var index = 0; index <= triangles.Count - 3; index += 3)
             {
                 terrainBatch.QueueTriangle(
