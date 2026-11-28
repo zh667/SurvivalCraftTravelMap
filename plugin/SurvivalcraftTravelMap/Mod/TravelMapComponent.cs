@@ -616,6 +616,7 @@ public sealed class TravelMapComponent : Component, IUpdateable
             message => ShowMessage(message),
             OpenLargeMapAtLastDeath);
         _miniMap.GameTimeProvider = GetGameTime;
+        _miniMap.FlatOnly = () => _mapViewState?.Mode == MapViewMode.Cave;
         _miniMap.PreviousDeathProvider = GetPreviousDeathMarker;
         Player.GuiWidget.Children.Add(_miniMap);
         _openMapButton = new BevelledButtonWidget
@@ -684,13 +685,30 @@ public sealed class TravelMapComponent : Component, IUpdateable
         }
     }
 
+    private const int GrassContent = 8;
+    private const int DirtContent = 2;
+
     private IReadOnlyDictionary<int, Rgba32> BuildBlockTextureColors()
     {
         try
         {
-            var colors = BlockTextureColors.Build(
-                Project.FindSubsystem<SubsystemBlocksTexture>()?.BlocksTexture,
-                content => content <= BlockPixelData.MaximumBlockIndex);
+            var texture = Project.FindSubsystem<SubsystemBlocksTexture>()?.BlocksTexture;
+            var colors = BlockTextureColors.Build(texture, content => content <= BlockPixelData.MaximumBlockIndex);
+
+            // Every block's south face, for the oblique view. Blocks the biome tints (leaves) have
+            // grey textures, so they keep the tinted colour of their top; grass shows its dirt.
+            var sides = BlockTextureColors.Build(texture, _ => false, face: 2);
+            foreach (var tinted in BlockPixelData.EnvironmentTintedContents)
+            {
+                sides.Remove(tinted);
+            }
+
+            if (sides.TryGetValue(DirtContent, out var dirt))
+            {
+                sides[GrassContent] = dirt;
+            }
+
+            MapSideColors.Set(sides);
             Engine.Log.Information($"[TravelMap] Texture colours for {colors.Count} blocks outside the palette");
             return colors;
         }

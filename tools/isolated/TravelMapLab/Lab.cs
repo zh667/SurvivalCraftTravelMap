@@ -258,7 +258,9 @@ public class Lab : ModLoader
         }
 
         var info = GameManager.Project.FindSubsystem<SubsystemGameInfo>(true);
-        var looks = lookProperty is null ? new object?[] { null } : new object?[] { "Flat", "Shaded" };
+        var looks = lookProperty is null
+            ? new object?[] { null }
+            : Enum.GetNames(lookProperty.PropertyType).Cast<object?>().ToArray();
         foreach (var lookName in looks)
         {
             var prefix = lookName is null ? "look" : "look_" + ((string)lookName).ToLowerInvariant();
@@ -298,7 +300,9 @@ public class Lab : ModLoader
         if (colorsType is not null)
         {
             var texture = GameManager.Project.FindSubsystem<SubsystemBlocksTexture>(true).BlocksTexture;
-            var all = (System.Collections.IDictionary)colorsType.GetMethod("Build")!.Invoke(null, [texture, (Func<int, bool>)(_ => false)])!;
+            var build = colorsType.GetMethod("Build")!;
+            object?[] arguments = build.GetParameters().Length == 3 ? [texture, (Func<int, bool>)(_ => false), 4] : [texture, (Func<int, bool>)(_ => false)];
+            var all = (System.Collections.IDictionary)build.Invoke(null, arguments)!;
             var sample = new Dictionary<string, int[]>();
             foreach (System.Collections.DictionaryEntry e in all)
             {

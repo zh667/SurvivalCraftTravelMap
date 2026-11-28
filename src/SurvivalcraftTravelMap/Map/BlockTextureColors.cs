@@ -19,7 +19,8 @@ internal static class BlockTextureColors
     /// <summary>Pixels with less alpha than this are holes in the texture (a plant's background) and don't count.</summary>
     private const byte MinimumAlpha = 128;
 
-    public static Dictionary<int, Rgba32> Build(Texture2D? worldTexture, Func<int, bool> hasPaletteColor)
+    /// <param name="face">The block face to read: 4 for the top, 2 for the south side the oblique view shows.</param>
+    public static Dictionary<int, Rgba32> Build(Texture2D? worldTexture, Func<int, bool> hasPaletteColor, int face = 4)
     {
         var colors = new Dictionary<int, Rgba32>();
         var textures = new Dictionary<Texture2D, Color[]?>();
@@ -37,7 +38,7 @@ internal static class BlockTextureColors
                 var value = Terrain.MakeBlockValue(index);
                 var texture = GetTexture(block, value, worldTexture);
                 var slotsPerRow = GetSlotsPerRow(block, value);
-                var slot = block.GetFaceTextureSlot(4, value);
+                var slot = block.GetFaceTextureSlot(face, value);
                 if (texture is null || slotsPerRow <= 0 || slot < 0 || slot >= slotsPerRow * slotsPerRow)
                 {
                     continue;

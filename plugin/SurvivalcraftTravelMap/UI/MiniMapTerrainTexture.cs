@@ -391,6 +391,15 @@ internal sealed class MiniMapTerrainTextureModel
 
         _fillSeason = _season;
 
+        // Switching between the flat and the oblique layout moves every texel: start over.
+        var oblique = ObliqueSource();
+        if (oblique != _oblique)
+        {
+            _oblique = oblique;
+            InvalidateContent();
+            ApplyRequestedContentInvalidation();
+        }
+
         // A change of look repaints the same way. The night does not: it is a per-frame tint.
         var look = LookSource();
         if (look != _paintedLook)
@@ -670,6 +679,20 @@ internal sealed class MiniMapTerrainTextureModel
 
     /// <summary>Paints each texel; the glow layer uses <see cref="MapShading.Glow"/>.</summary>
     internal TerrainPainter Painter { get; set; } = MapShading.Paint;
+
+    /// <summary>Paints the south faces the oblique view shows.</summary>
+    internal TerrainPainter SidePainter { get; set; } = MapShading.PaintSide;
+
+    /// <summary>Paints the ground the oblique view shows under tree crowns.</summary>
+    internal TerrainPainter FloorPainter { get; set; } = MapShading.PaintFloor;
+
+    /// <summary>
+    /// True for the oblique view: texels are then laid out on the map plane (height folded into z,
+    /// see <see cref="ObliqueProjection"/>) and a cell shows the columns standing south of it too.
+    /// </summary>
+    internal Func<bool> ObliqueSource { get; set; } = static () => false;
+
+    private bool _oblique;
 
     private void MarkPaintedCellsForRepaint()
     {
@@ -1124,7 +1147,18 @@ internal sealed class MiniMapTerrainTextureModel
         var tileStartZ = (int)((_originZ + (cellZ * CellBlocks)) >> 6);
         var tilesPerSide = _texelBlocks;
         var version = long.MinValue + 1;
-        for (var z = 0; z < tilesPerSide; z++)
+
+        // An oblique cell also shows columns standing south of it (high ground drawn further
+        // north) and north of it (low ground drawn further south).
+        var tilesBefore = 0;
+        var tilesAfter = 0;
+        if (_oblique)
+        {
+            tilesBefore = (int)Math.Ceiling(ObliqueProjection.Slope * ObliqueProjection.MaximumRise / MapTile.Size) + 1;
+            tilesAfter = (int)Math.Ceiling(ObliqueProjection.Slope * ObliqueProjection.MaximumDrop / MapTile.Size) + 1;
+        }
+
+        for (var z = -tilesBefore; z < tilesPerSide + tilesAfter; z++)
         {
             for (var x = 0; x < tilesPerSide; x++)
             {
@@ -1242,6 +1276,12 @@ internal sealed class MiniMapTerrainTextureModel
 
     private void FillCell(IExploredMapReadSession session, int cellX, int cellZ)
     {
+        if (_oblique)
+        {
+            FillCellOblique(session, cellX, cellZ, columnStep: 1);
+            return;
+        }
+
         var size = _textureSize;
         var texelBlocks = _texelBlocks;
         var aggregate = texelBlocks > 1 ? session as IExploredMapAggregateReadSession : null;
@@ -1290,8 +1330,72 @@ internal sealed class MiniMapTerrainTextureModel
     /// sampling is what makes this cheap: it never touches a tile's region-sum table, which is the
     /// dominant cost of a full fill and is built per tile on first aggregate read.
     /// </summary>
+    /// <summary>
+    /// Paints a cell of the oblique view a map column at a time (<see cref="ObliqueProjection.SweepColumn"/>).
+    /// A coarse pass sweeps every <paramref name="columnStep"/>-th column and copies it sideways.
+    /// </summary>
+    private void FillCellOblique(IExploredMapReadSession session, int cellX, int cellZ, int columnStep)
+    {
+        var size = _textureSize;
+        var texelBlocks = _texelBlocks;
+        var aggregate = texelBlocks > 1 ? session as IExploredMapAggregateReadSession : null;
+        var paint = _fillPaint with { Strength = _bakedShadingStrength };
+        var season = _fillSeason;
+        var startTexelX = cellX * _cellTexels;
+        var startTexelZ = cellZ * _cellTexels;
+        var cellWorldX = _originX + ((long)startTexelX * texelBlocks);
+        var cellPlaneZ = _originZ + ((long)startTexelZ * texelBlocks);
+        for (var z = 0; z < _cellTexels; z++)
+        {
+            Array.Clear(_pixels, ((startTexelZ + z) * size) + startTexelX, _cellTexels);
+        }
+
+        if (!IsWorldInRange(cellWorldX, cellPlaneZ))
+        {
+            return;
+        }
+
+        ObliqueProjection.ColumnReader read = aggregate is not null
+            ? (int x, int z, out MapTerrainPixel pixel) =>
+                aggregate.TryGetExploredTerrainRegion(x, z, texelBlocks, texelBlocks, out pixel)
+            : (int x, int z, out MapTerrainPixel pixel) => session.TryGetExploredTerrainPixel(x, z, out pixel);
+        var pixels = _pixels;
+        var painter = Painter;
+        var sidePainter = SidePainter;
+        var floorPainter = FloorPainter;
+        for (var x = 0; x < _cellTexels; x += columnStep)
+        {
+            var worldX = (int)(cellWorldX + ((long)x * texelBlocks));
+            var column = startTexelX + x;
+            var width = Math.Min(columnStep, _cellTexels - x);
+            ObliqueProjection.SweepColumn(
+                worldX,
+                cellPlaneZ,
+                texelBlocks,
+                _cellTexels,
+                read,
+                (index, face, _, pixel) =>
+                {
+                    var color = SeasonalTerrainColor.Resolve(pixel.Color, pixel.Season, season);
+                    var painted = face switch
+                    {
+                        ObliqueProjection.Face.Top => painter(pixel, color, paint),
+                        ObliqueProjection.Face.Side => sidePainter(pixel, color, paint),
+                        _ => floorPainter(pixel, color, paint),
+                    };
+                    pixels.AsSpan(((startTexelZ + index) * size) + column, width).Fill(painted);
+                });
+        }
+    }
+
     private void FillCellCoarse(IExploredMapReadSession session, int cellX, int cellZ)
     {
+        if (_oblique)
+        {
+            FillCellOblique(session, cellX, cellZ, columnStep: CoarseFactor);
+            return;
+        }
+
         var size = _textureSize;
         var texelBlocks = _texelBlocks;
         var paint = _fillPaint with { Strength = _bakedShadingStrength };

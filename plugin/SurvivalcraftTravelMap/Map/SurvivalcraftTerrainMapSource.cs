@@ -108,6 +108,10 @@ public sealed class SurvivalcraftTerrainMapSource(SubsystemTerrain terrain) : IT
         return true;
     }
 
+    public bool IsFoliage(int content) =>
+        (uint)content < (uint)BlocksManager.Blocks.Length
+        && BlocksManager.Blocks[content] is LeavesBlock;
+
     public bool TryGetSurfaceColumn(int x, int z, out int height, out int emittedLight)
     {
         var chunk = _terrain.Terrain.GetChunkAtCell(x, z);

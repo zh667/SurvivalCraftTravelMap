@@ -16,7 +16,7 @@ public enum MapLook
 public static class MapLooks
 {
     /// <summary>The looks the settings offer, in order.</summary>
-    public static IReadOnlyList<MapLook> Offered { get; } = [MapLook.Flat, MapLook.Shaded];
+    public static IReadOnlyList<MapLook> Offered { get; } = [MapLook.Flat, MapLook.Shaded, MapLook.Oblique];
 
     /// <summary>True when the look lights the ground around torches at night.</summary>
     public static bool Glows(this MapLook look) => look != MapLook.Flat;
@@ -44,6 +44,17 @@ public readonly record struct MapPaint(MapLook Look, float Strength, NightTint T
         tintPerFrame
             ? new MapPaint(look, strength, NightTint.Day, 0f)
             : new MapPaint(look, strength, NightTint.ForBrightness(brightness), NightTint.NightAmount(brightness));
+}
+
+/// <summary>The colours of blocks' south faces by number, from their side textures (BlockTextureColors).</summary>
+public static class MapSideColors
+{
+    private static IReadOnlyDictionary<int, Rgba32> s_colors = new Dictionary<int, Rgba32>();
+
+    public static void Set(IReadOnlyDictionary<int, Rgba32> colors) =>
+        s_colors = colors ?? throw new ArgumentNullException(nameof(colors));
+
+    public static bool TryGet(int content, out Rgba32 color) => s_colors.TryGetValue(content, out color);
 }
 
 /// <summary>
@@ -114,6 +125,61 @@ public static class MapShading
             Night(b, paint.Tint.B + (Warm.B * glow)),
             color.A);
     }
+
+    /// <summary>
+    /// A block's south face in the oblique view: its side texture's colour (grass shows its dirt
+    /// side), lit by the sky and a little of the sun, which stands toward the north-west and only
+    /// grazes south faces, and darker than tops the way the game shades block sides.
+    /// </summary>
+    public static Rgba32 PaintSide(in MapTerrainPixel pixel, Rgba32 color, in MapPaint paint)
+    {
+        if (color.A == 0)
+        {
+            return default;
+        }
+
+        var relief = pixel.Relief;
+        var albedo = relief.WaterDepth == 0 && relief.IsKnown && MapSideColors.TryGet(relief.Content, out var side)
+            ? side
+            : color;
+        var sun = relief.IsKnown ? relief.Sun / 255f : 1f;
+        var sky = relief.IsKnown ? relief.Sky / 255f : 1f;
+        var direct = SunStrength * SideSun * sun;
+        var ambient = Ambient * (1f - (SkyOcclusion * (1f - (0.15f + (0.85f * sky)))));
+        var height = relief.IsKnown ? 1f + (HeightShade * Math.Clamp((relief.Height - 64) / 64f, -1f, 1f)) : 1f;
+        var r = MapColorGrade.ToLinear(albedo.R) * ((ambient * SkyTint.R) + (direct * SunTint.R)) * height * Side;
+        var g = MapColorGrade.ToLinear(albedo.G) * ((ambient * SkyTint.G) + (direct * SunTint.G)) * height * Side;
+        var b = MapColorGrade.ToLinear(albedo.B) * ((ambient * SkyTint.B) + (direct * SunTint.B)) * height * Side;
+        var luminance = MapColorGrade.Luminance(r, g, b);
+        r = (luminance + ((r - luminance) * Saturation)) * Exposure;
+        g = (luminance + ((g - luminance) * Saturation)) * Exposure;
+        b = (luminance + ((b - luminance) * Saturation)) * Exposure;
+        return new Rgba32(Night(r, paint.Tint.R), Night(g, paint.Tint.G), Night(b, paint.Tint.B), color.A);
+    }
+
+    /// <summary>
+    /// The ground under a tree crown in the oblique view. The map keeps only the crown's colour, so
+    /// it is drawn as the crown's colour deep in shade: undergrowth under the trees.
+    /// </summary>
+    public static Rgba32 PaintFloor(in MapTerrainPixel pixel, Rgba32 color, in MapPaint paint)
+    {
+        if (color.A == 0)
+        {
+            return default;
+        }
+
+        var ambient = Ambient * (1f - SkyOcclusion * 0.7f);
+        var r = MapColorGrade.ToLinear(color.R) * ambient * SkyTint.R * 0.8f;
+        var g = MapColorGrade.ToLinear(color.G) * ambient * SkyTint.G * 0.8f;
+        var b = MapColorGrade.ToLinear(color.B) * ambient * SkyTint.B * 0.8f;
+        return new Rgba32(Night(r * Exposure, paint.Tint.R), Night(g * Exposure, paint.Tint.G), Night(b * Exposure, paint.Tint.B), color.A);
+    }
+
+    /// <summary>Faces that aren't up read darker (Diorama's SIDE, as Minecraft shades block sides).</summary>
+    private const float Side = 0.82f;
+
+    /// <summary>How much of the sun reaches a south face, the sun standing toward the north-west.</summary>
+    private const float SideSun = 0.45f;
 
     /// <summary>
     /// The torch-glow layer for the cached textures: warm light by how close a light source is,

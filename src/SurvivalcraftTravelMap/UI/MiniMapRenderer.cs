@@ -531,7 +531,7 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
         var nearestDistanceSquared = hitRadius * hitRadius;
         foreach (var waypoint in waypoints)
         {
-            var screen = Transform.WorldToScreen(new NVector2(waypoint.Position.X, waypoint.Position.Z));
+            var screen = Transform.WorldToScreen(waypoint.Position);
             var distanceSquared = NVector2.DistanceSquared(localPosition, screen);
             if (distanceSquared <= nearestDistanceSquared)
             {
@@ -594,7 +594,7 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
             Transform,
             GetSurfaceViewportSize(),
             EffectiveMapShape,
-            new NVector2(marker.Position.X, marker.Position.Z),
+            Transform.ToPlane(marker.Position),
             inset);
 
     public bool ContainsLocalPoint(NVector2 localPosition) =>
@@ -644,11 +644,51 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
         fontBatch.TransformTriangles(_drawTransform, textStart);
     }
 
+    /// <summary>True while the map shows a layer that is always drawn flat (the caves).</summary>
+    internal Func<bool> FlatOnly { get; set; } = static () => false;
+
+    /// <summary>How far up one block of height moves a point now: the oblique look's slope, else 0.</summary>
+    private float CurrentObliqueSlope =>
+        _settings.MapLook == MapLook.Oblique && !_terrainTexturePathBroken && !FlatOnly()
+            ? ObliqueProjection.Slope
+            : 0f;
+
+    /// <summary>A world point's place on the map plane in the current look (see <see cref="MapTransform.ToPlane"/>).</summary>
+    public NVector2 ToPlane(NVector3 world) => (Transform with { ObliqueSlope = CurrentObliqueSlope }).ToPlane(world);
+
+    /// <summary>
+    /// The world column (x, z) shown at a map-plane point: the plane point itself on the flat map;
+    /// on the oblique one the column whose top or face is drawn there, or the plane point over
+    /// unexplored ground.
+    /// </summary>
+    public NVector2 PlaneToWorld(NVector2 plane)
+    {
+        if (CurrentObliqueSlope == 0f
+            || !float.IsFinite(plane.X)
+            || !float.IsFinite(plane.Y)
+            || plane.X < int.MinValue
+            || plane.X > int.MaxValue)
+        {
+            return plane;
+        }
+
+        using var session = _pixelSource.BeginReadSession();
+        return ObliqueProjection.TryPick(
+            (int)MathF.Floor(plane.X),
+            plane.Y,
+            (int x, int z, out MapTerrainPixel pixel) => session.TryGetExploredTerrainPixel(x, z, out pixel),
+            out var worldZ,
+            out _)
+            ? new NVector2(plane.X, worldZ + 0.5f)
+            : plane;
+    }
+
     private PlayerMapPose UpdateFrameTransform(NVector2 viewport)
     {
         var pose = _playerPose();
+        var slope = CurrentObliqueSlope;
         var center = AutoCenterOnPlayer
-            ? new NVector2(pose.Position.X, pose.Position.Z)
+            ? (Transform with { ObliqueSlope = slope }).ToPlane(pose.Position)
             : Transform.Center;
         var rotation = ApplyConfiguredMiniMapOrientation
             && _settings.MiniMapOrientation == MiniMapOrientation.HeadingUp
@@ -659,6 +699,7 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
             Center = center,
             ViewportSize = viewport,
             RotationRadians = rotation,
+            ObliqueSlope = slope,
         };
         return pose;
     }
@@ -693,6 +734,7 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
         _terrainTextureModel ??= new MiniMapTerrainTextureModel(_terrainTextureOptions)
         {
             LookSource = () => _settings.MapLook,
+            ObliqueSource = () => Transform.ObliqueSlope != 0f,
         };
         var uploadRequired = _terrainTextureModel.Update(
             _pixelSource,
@@ -808,7 +850,10 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
         })
         {
             LookSource = () => _settings.MapLook,
+            ObliqueSource = () => Transform.ObliqueSlope != 0f,
             Painter = MapShading.Glow,
+            SidePainter = static (in MapTerrainPixel _, Rgba32 _, in MapPaint _) => default,
+            FloorPainter = static (in MapTerrainPixel _, Rgba32 _, in MapPaint _) => default,
         };
         var uploadRequired = _glowTextureModel.Update(
             _pixelSource,
@@ -933,7 +978,7 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
         DrawCompass();
         if (ShowSurveyCrosshair)
         {
-            QueueSurveyCrosshair(Transform.WorldToScreen(new NVector2(pose.Position.X, pose.Position.Z)));
+            QueueSurveyCrosshair(Transform.WorldToScreen(pose.Position));
         }
 
         QueueShapeFrame(viewport);
@@ -978,7 +1023,7 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
 
     public void Player(NVector3 position, float heading, float size, Rgba32 color)
     {
-        var center = _drawMapTransform.WorldToScreen(new NVector2(position.X, position.Z));
+        var center = _drawMapTransform.WorldToScreen(position);
         foreach (var primitive in MiniMapVisualStyle.CreatePlayerPrimitives(
                      center,
                      heading + _drawMapTransform.RotationRadians,
@@ -992,7 +1037,7 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
 
     public void Waypoint(Waypoint waypoint, Rgba32 color)
     {
-        var center = _drawMapTransform.WorldToScreen(new NVector2(waypoint.Position.X, waypoint.Position.Z));
+        var center = _drawMapTransform.WorldToScreen(waypoint.Position);
         if (!IsInside(center, 12f))
         {
             return;
@@ -1030,7 +1075,7 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
             _drawMapTransform,
             GetSurfaceViewportSize(),
             EffectiveMapShape,
-            new NVector2(marker.Position.X, marker.Position.Z),
+            _drawMapTransform.ToPlane(marker.Position),
             radius + 6f);
 
         // The previous-death marker is untracked: never edge-clamped and only drawn on-screen.
@@ -1138,8 +1183,7 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
             var markerSize = _settings.CreatureMarkerSize * CreatureMapMarkerStyle.SizeFactorFor(creature.Kind);
             var fillRadius = markerSize * 0.5f;
             var outlineRadius = fillRadius + MathF.Max(1.5f, markerSize * 0.1f);
-            var center = _drawMapTransform.WorldToScreen(
-                new NVector2(creature.Position.X, creature.Position.Z));
+            var center = _drawMapTransform.WorldToScreen(creature.Position);
             if (!IsInsideViewport(center, outlineRadius))
             {
                 continue;
@@ -1233,7 +1277,7 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
                 continue;
             }
 
-            var otherPosition = _drawMapTransform.WorldToScreen(new NVector2(other.Position.X, other.Position.Z));
+            var otherPosition = _drawMapTransform.WorldToScreen(other.Position);
             if (MathF.Abs(otherPosition.X - position.X) > 96f || MathF.Abs(otherPosition.Y - position.Y) > 22f)
             {
                 continue;

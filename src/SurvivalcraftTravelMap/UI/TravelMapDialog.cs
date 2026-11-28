@@ -165,6 +165,7 @@ public sealed class TravelMapDialog : Dialog
             brightness)
         {
             GameTimeProvider = _gameTime,
+            FlatOnly = () => _mapViewState.Mode == MapViewMode.Cave,
             ShowMapInformation = false,
             AutoCenterOnPlayer = false,
             ShowWaypointLabels = true,
@@ -410,7 +411,7 @@ public sealed class TravelMapDialog : Dialog
                     MathF.Max(1f, _surface.ActualSize.Y)),
                 BlocksPerPixel = _settings.LargeMapBlocksPerPixel,
             },
-            new NVector2(position.X, position.Z));
+            _surface.ToPlane(position));
         HideContextMenu();
         _settingsWidget.IsVisible = false;
         _noticeController.Clear();
@@ -457,7 +458,7 @@ public sealed class TravelMapDialog : Dialog
         var livePosition = _playerPose().Position;
         _surface.Transform = _followState.Update(
             _surface.Transform,
-            new NVector2(livePosition.X, livePosition.Z));
+            _surface.ToPlane(livePosition));
         _locateButton.Text = _followState.IsFollowing
             ? TravelMapText.Get("followingPlayer", "跟随中")
             : TravelMapText.Get("followPlayer", "跟随玩家");
@@ -650,7 +651,7 @@ public sealed class TravelMapDialog : Dialog
             var clickedDeath = _surface.HitLastDeath(local) ?? _surface.HitPreviousDeath(local);
             if (clickedDeath is not null)
             {
-                ResetToWorld(new NVector2(clickedDeath.Position.X, clickedDeath.Position.Z));
+                ResetToWorld(_surface.ToPlane(clickedDeath.Position));
                 Input.Clear();
                 return;
             }
@@ -778,7 +779,7 @@ public sealed class TravelMapDialog : Dialog
                 && (_surface.HitLastDeath(local) ?? _surface.HitPreviousDeath(local)) is { } death)
             {
                 _touchGesture.Reset();
-                ResetToWorld(new NVector2(death.Position.X, death.Position.Z));
+                ResetToWorld(_surface.ToPlane(death.Position));
                 Input.Clear();
                 return true;
             }
@@ -831,7 +832,7 @@ public sealed class TravelMapDialog : Dialog
         var position = _playerPose().Position;
         _surface.Transform = _followState.Locate(
             _surface.Transform,
-            new NVector2(position.X, position.Z));
+            _surface.ToPlane(position));
         HideContextMenu();
         RefreshScaleText();
     }
@@ -874,7 +875,8 @@ public sealed class TravelMapDialog : Dialog
 
     private void OpenTeleportMenuAt(NVector2 local, Vector2 screenPointer)
     {
-        var world = _surface.Transform.ScreenToWorld(local);
+        // On the oblique map the plane point is turned back into the column drawn there.
+        var world = _surface.PlaneToWorld(_surface.Transform.ScreenToWorld(local));
         var command = _controller.HandleRightClick(
             world,
             _surface.IsExplored(world),

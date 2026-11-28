@@ -15,6 +15,21 @@ public readonly record struct MapTransform(
     // (world - Center) puts +Z (north) up and -X (east) to the right, so the minimap matches the
     // sun and the player's sense of direction. See MapTransformTests / GetPlayerPose (heading is
     // rotated 180 degrees to match).
+    /// <summary>
+    /// For the oblique view, how far up the picture one block of height moves a point (see
+    /// <see cref="ObliqueProjection"/>); 0 for the flat map. <see cref="Center"/> and the 2D
+    /// conversions are then in map-plane coordinates, where height is already folded into z.
+    /// </summary>
+    public float ObliqueSlope { get; init; }
+
+    /// <summary>A world point's place on the map plane: (x, z) on the flat map, z moved up by its height on the oblique one.</summary>
+    public Vector2 ToPlane(Vector3 world) => new(
+        world.X,
+        ObliqueSlope == 0f ? world.Z : world.Z + (ObliqueSlope * (world.Y - ObliqueProjection.ReferenceHeight)));
+
+    /// <summary>Where a world point is drawn, its height included on the oblique map.</summary>
+    public Vector2 WorldToScreen(Vector3 world) => WorldToScreen(ToPlane(world));
+
     public Vector2 WorldToScreen(Vector2 world) =>
         Rotate(Center - world, RotationRadians) / BlocksPerPixel + (ViewportSize / 2f);
 
@@ -31,7 +46,10 @@ public readonly record struct MapTransform(
             (screen - (ViewportSize / 2f)) * newBlocksPerPixel,
             -RotationRadians);
         var newCenter = worldUnderCursor + worldOffset;
-        return new MapTransform(newCenter, newBlocksPerPixel, ViewportSize, RotationRadians);
+        return new MapTransform(newCenter, newBlocksPerPixel, ViewportSize, RotationRadians)
+        {
+            ObliqueSlope = ObliqueSlope,
+        };
     }
 
     private static Vector2 Rotate(Vector2 value, float radians)

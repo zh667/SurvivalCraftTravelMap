@@ -69,6 +69,12 @@ public interface ITerrainMapSource
         return false;
     }
 
+    /// <summary>Whether a block is a tree crown (leaves), which the oblique view draws floating over the ground.</summary>
+    bool IsFoliage(int content) => false;
+
+    /// <summary>Whether a cell is open space a crown can hang over (air, plants, snow layers).</summary>
+    bool IsOpenUnderFoliage(int x, int y, int z) => IsPassableCell(x, y, z);
+
     /// <summary>
     /// A column's surface height (as <see cref="TryGetSolidHeight"/>) and the light its top block
     /// gives off (a torch, lava), for the relief; false when the column's chunk isn't loaded.
@@ -223,8 +229,38 @@ public sealed class TerrainMapSampler
             sample = sample with { WaterDepth = (byte)depth, Content = _terrain.GetContent(x, y, z) };
         }
 
+        else if (_terrain.IsFoliage(content))
+        {
+            sample = sample with { Ground = FindGroundUnderFoliage(x, z, topHeight) };
+        }
+
         return sample;
     }
+
+    /// <summary>
+    /// The ground under a tree crown: down through the leaves, then through open space, to the first
+    /// solid block; -1 when the leaves rest on the ground (no open space) or it lies too far down.
+    /// </summary>
+    private int FindGroundUnderFoliage(int x, int z, int top)
+    {
+        var y = top;
+        while (y > 0 && top - y < MaximumCrownDepth && _terrain.IsFoliage(_terrain.GetContent(x, y, z)))
+        {
+            y--;
+        }
+
+        var open = 0;
+        while (y > 0 && open < MaximumOpenUnderCrown && _terrain.IsOpenUnderFoliage(x, y, z))
+        {
+            y--;
+            open++;
+        }
+
+        return open == 0 || open >= MaximumOpenUnderCrown ? -1 : y;
+    }
+
+    private const int MaximumCrownDepth = 12;
+    private const int MaximumOpenUnderCrown = 32;
 
     private const int MaximumWaterDepth = 63;
 
@@ -425,6 +461,7 @@ public sealed class TerrainMapSampler
         Span<byte> crossPlants = stackalloc byte[TerrainChunkCoordinate.PixelCount];
         Span<int> contents = stackalloc int[TerrainChunkCoordinate.PixelCount];
         Span<byte> waterDepths = stackalloc byte[TerrainChunkCoordinate.PixelCount];
+        Span<int> grounds = stackalloc int[TerrainChunkCoordinate.PixelCount];
         for (var localZ = 0; localZ < TerrainChunkCoordinate.Size; localZ++)
         {
             for (var localX = 0; localX < TerrainChunkCoordinate.Size; localX++)
@@ -437,6 +474,7 @@ public sealed class TerrainMapSampler
                 crossPlants[index] = sample.IsCrossPlant ? (byte)1 : (byte)0;
                 contents[index] = sample.Content;
                 waterDepths[index] = sample.WaterDepth;
+                grounds[index] = sample.Ground;
                 if (sample.Color.A == 0)
                 {
                     return false;
@@ -485,7 +523,7 @@ public sealed class TerrainMapSampler
 
         if (!relief.IsEmpty)
         {
-            SampleRelief(chunk, heights, heightGridSize, contents, waterDepths, relief);
+            SampleRelief(chunk, heights, heightGridSize, contents, waterDepths, grounds, relief);
         }
 
         return true;
@@ -501,6 +539,7 @@ public sealed class TerrainMapSampler
         int heightGridSize,
         ReadOnlySpan<int> contents,
         ReadOnlySpan<byte> waterDepths,
+        ReadOnlySpan<int> grounds,
         Span<MapRelief> relief)
     {
         for (var localZ = 0; localZ < TerrainChunkCoordinate.Size; localZ++)
@@ -515,7 +554,8 @@ public sealed class TerrainMapSampler
                     byte.MaxValue,
                     waterDepths[index],
                     0,
-                    (ushort)Math.Clamp(contents[index], 0, ushort.MaxValue));
+                    (ushort)Math.Clamp(contents[index], 0, ushort.MaxValue),
+                    grounds[index] >= 0 ? MapRelief.EncodeHeight(grounds[index]) : (byte)0);
             }
         }
     }
@@ -594,7 +634,8 @@ public sealed class TerrainMapSampler
         bool IsCrossPlant,
         byte Season,
         int Content = 0,
-        byte WaterDepth = 0);
+        byte WaterDepth = 0,
+        int Ground = -1);
 
     private static class EnvironmentPalettes
     {
