@@ -426,7 +426,7 @@ public class Lab : ModLoader
         if (ScreensManager.FindScreen<Screen>("GameLoading") is { } loading
             && loading.GetType().GetField("m_worldInfo", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic) is { } worldField)
             worldField.SetValue(loading, world);
-        GameManager.LoadProject(world, Games);
+        LoadProject(world);
         var players = GameManager.Project.FindSubsystem<SubsystemPlayers>(true);
         if (existing && players.PlayersData.Count > 0)
         {
@@ -459,6 +459,36 @@ public class Lab : ModLoader
         var l = data.ComponentPlayer.ComponentLocomotion;
         l.IsCreativeFlyEnabled = true;
         foreach (var x in Seconds(3)) yield return x;
+    }
+
+    /// <summary>
+    /// GameManager.LoadProject(world, games), whatever extra parameters this build's overload has (the
+    /// phone's 1.9.3.2 multiplayer build differs from the PC's 1.9.3.1); extra parameters get their
+    /// defaults.
+    /// </summary>
+    static void LoadProject(WorldInfo world)
+    {
+        var overloads = typeof(GameManager).GetMethods(BindingFlags.Public | BindingFlags.Static)
+            .Where(m => m.Name == "LoadProject")
+            .OrderBy(m => m.GetParameters().Length)
+            .ToArray();
+        notes.Add("LoadProject overloads: " + string.Join(" | ", overloads.Select(m => string.Join(", ", m.GetParameters().Select(p => p.ParameterType.Name + " " + p.Name)))));
+        foreach (var method in overloads)
+        {
+            var parameters = method.GetParameters();
+            if (parameters.Length < 2 || parameters[0].ParameterType != typeof(WorldInfo) || !parameters[1].ParameterType.IsInstanceOfType(Games))
+            {
+                continue;
+            }
+
+            var arguments = parameters.Select((p, i) => i == 0 ? world : i == 1 ? Games
+                : p.HasDefaultValue ? p.DefaultValue
+                : p.ParameterType.IsValueType ? Activator.CreateInstance(p.ParameterType) : null).ToArray();
+            method.Invoke(null, arguments);
+            return;
+        }
+
+        throw new MissingMethodException("no usable GameManager.LoadProject: " + notes[^1]);
     }
 
     static TravelMapComponent Map => data.ComponentPlayer.Entity.FindComponent<TravelMapComponent>(true);
@@ -968,6 +998,22 @@ public class Lab : ModLoader
             foreach (var x in Seconds(8)) yield return x;
             foreach (var (file, hash) in oldFiles)
                 Check(File.Exists(Path.Combine(legacyTiles, file)) && Hash(Path.Combine(legacyTiles, file)) == hash, $"old-key file {file} is still there, unchanged");
+
+            // 2.9.1 on 2.9.0 data: no relief until the player comes near, then recorded again as .v6, the .v5 files
+            // left exactly as they were (a downgrade still finds them).
+            if (oldFiles.Keys.Any(f => f.EndsWith(".v5.sctm", StringComparison.Ordinal)))
+            {
+                Check(!ReliefKnown(platform), "2.9.0 data has no relief before the player comes near");
+                Teleport(new Vector3(platform.X + 0.5f, 90, platform.Y + 0.5f));
+                foreach (var x in Until(() => ReliefKnown(platform) && ReliefKnown(pit), 90, "old site recorded again with relief")) yield return x;
+                foreach (var x in Seconds(8)) yield return x;
+                var c = TileCoordinate.FromWorld(platform.X, platform.Y);
+                Check(File.Exists(Path.Combine(newTiles, $"{c.TileX}_{c.TileZ}.v6.sctm")), $"tile {c.TileX}_{c.TileZ} is written as .v6");
+                foreach (var (file, hash) in oldFiles)
+                    Check(File.Exists(Path.Combine(newTiles, file)) && Hash(Path.Combine(newTiles, file)) == hash, $"2.9.0 file {file} is still there, unchanged");
+                metrics["v6Files"] = Directory.GetFiles(newTiles, "*.v6.sctm").Select(Path.GetFileName).ToArray();
+            }
+
             yield break;
         }
 
@@ -1013,6 +1059,13 @@ public class Lab : ModLoader
             var c = TileCoordinate.FromWorld(s.X, s.Y);
             Check(v5.Contains($"{c.TileX}_{c.TileZ}.v5.sctm"), $"re-recorded tile {c.TileX}_{c.TileZ} is written as .v5");
         }
+    }
+
+    // 2.9.1-only API.
+    static bool ReliefKnown(Point2 site)
+    {
+        var c = TileCoordinate.FromWorld(site.X, site.Y);
+        return Store.GetOrLoad(c.TileX, c.TileZ).TryGetTerrainPixel(c.LocalX, c.LocalZ, out var pixel) && pixel.Relief.IsKnown;
     }
 
     static string Hash(string path) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path)));
