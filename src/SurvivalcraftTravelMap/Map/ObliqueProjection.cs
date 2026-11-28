@@ -169,9 +169,11 @@ public static class ObliqueProjection
         var found = false;
         var pickedZ = 0;
         var pickedHeight = 0;
+        // One cell centred exactly on the point: a cell starting at its whole block could land
+        // half a block off and pick the column in front.
         SweepColumn(
             x,
-            Math.Floor(planeZ),
+            planeZ - 0.5,
             1,
             1,
             read,

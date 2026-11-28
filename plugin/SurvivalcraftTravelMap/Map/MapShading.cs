@@ -139,9 +139,11 @@ public static class MapShading
         }
 
         var relief = pixel.Relief;
+        // Snow lies on tops, not on sides: a side without a colour of its own takes the bare top
+        // colour, not the season's (in game, snowy crowns otherwise stood as white pillars).
         var albedo = relief.WaterDepth == 0 && relief.IsKnown && MapSideColors.TryGet(relief.Content, out var side)
             ? side
-            : color;
+            : pixel.Color;
         var sun = relief.IsKnown ? relief.Sun / 255f : 1f;
         var sky = relief.IsKnown ? relief.Sky / 255f : 1f;
         var direct = SunStrength * SideSun * sun;

@@ -40,8 +40,21 @@ public class Lab : ModLoader
     static readonly List<string> notes = [];
     static double lastFrame;
     static List<double>? frameLog;
+    static readonly List<string> longFrames = [];
+    static string phase = "start";
 
     static string packageVersion = "";
+
+    /// <summary>
+    /// Where the lab reads its mode and writes its results: next to the exe on a PC; on a phone (the
+    /// game's folder on shared storage, reachable over adb) sctm-lab/ in the game's folder.
+    /// </summary>
+    static string LabDirectory => OperatingSystem.IsAndroid()
+        ? "/sdcard/Survivalcraft2.4_API1.9/sctm-lab"
+        : AppContext.BaseDirectory;
+
+    /// <summary>On a phone screenshots are skipped (they go to the gallery); frame times are what is measured.</summary>
+    static bool Phone => OperatingSystem.IsAndroid();
 
     public override void __ModInitialize()
     {
@@ -54,13 +67,21 @@ public class Lab : ModLoader
             return File.Exists(path) ? Assembly.LoadFrom(path) : null;
         };
 #endif
-        ApplyPatches();
-        var v = Path.Combine(AppContext.BaseDirectory, "lab-package-version.txt");
+        try
+        {
+            ApplyPatches();
+        }
+        catch (Exception e) when (Phone)
+        {
+            notes.Add("Harmony unavailable on this device: " + e.GetType().Name);
+        }
+
+        var v = Path.Combine(LabDirectory, "lab-package-version.txt");
         if (File.Exists(v)) packageVersion = File.ReadAllText(v).Trim();
 #if !TM_NET
         SettingsManager.FileAssociationEnabled = false;
 #endif
-        var m = Path.Combine(AppContext.BaseDirectory, "lab-mode.txt");
+        var m = Path.Combine(LabDirectory, "lab-mode.txt");
         if (File.Exists(m)) mode = File.ReadAllText(m).Trim();
     }
 
@@ -73,7 +94,7 @@ public class Lab : ModLoader
     public override void OnLoadingFinished(List<Action> actions) =>
         actions.Add(() => { began = Time.RealTime; Window.Frame += Frame; });
 
-    static string Output => Path.Combine(AppContext.BaseDirectory, "lab-result.json");
+    static string Output => Path.Combine(LabDirectory, "lab-result.json");
 
     static void Finish(object result)
     {
@@ -94,6 +115,8 @@ public class Lab : ModLoader
         {
             var now = Time.RealTime;
             if (frameLog is not null && lastFrame > 0) frameLog.Add((now - lastFrame) * 1000.0);
+            if (lastFrame > 0 && now - lastFrame > 0.25 && longFrames.Count < 40)
+                longFrames.Add($"{(now - lastFrame) * 1000.0:0} ms at {now - began:0.0} s during {phase}");
             lastFrame = now;
             if (now - began > 900) throw new TimeoutException("lab timed out");
             script ??= (mode switch
@@ -109,7 +132,7 @@ public class Lab : ModLoader
             }).GetEnumerator();
             if (!script.MoveNext())
             {
-                Finish(new { passed = true, mode, checks, metrics, notes });
+                Finish(new { passed = true, mode, checks, metrics, notes, longFrames });
                 return;
             }
 
@@ -122,7 +145,7 @@ public class Lab : ModLoader
         }
         catch (Exception e)
         {
-            Finish(new { passed = false, mode, checks, metrics, notes, error = e.ToString() });
+            Finish(new { passed = false, mode, checks, metrics, notes, longFrames, error = e.ToString() });
         }
     }
 
@@ -185,6 +208,7 @@ public class Lab : ModLoader
         {
             for (var dx = -2; dx <= 2; dx++)
             {
+                phase = $"explore {dx},{dz}";
                 Teleport(new Vector3(spawn.X + (dx * step), 120f, spawn.Z + (dz * step)));
                 foreach (var x in Seconds(4)) yield return x;
             }
@@ -265,6 +289,7 @@ public class Lab : ModLoader
         {
             var prefix = lookName is null ? "look" : "look_" + ((string)lookName).ToLowerInvariant();
             if (lookName is not null) lookProperty!.SetValue(settings, Enum.Parse(lookProperty.PropertyType, (string)lookName));
+            phase = $"look {lookName}";
             foreach (var (time, label) in new[] { (TimeOfDayMode.Day, "day"), (TimeOfDayMode.Night, "night") })
             {
                 info.WorldSettings.TimeOfDayMode = time;
@@ -284,8 +309,21 @@ public class Lab : ModLoader
                     var size = Window.Size;
                     SettingsManager.ShowGuiInScreenshots = true;
                     SettingsManager.ShowLogoInScreenshots = false;
-                    ScreenCaptureManager.Capture(size.X > 0 ? size.X : 1280, size.Y > 0 ? size.Y : 720, $"{prefix}_large_{zoom:0.0}_{label}.png");
+                    if (!Phone) ScreenCaptureManager.Capture(size.X > 0 ? size.X : 1280, size.Y > 0 ? size.Y : 720, $"{prefix}_large_{zoom:0.0}_{label}.png");
                     yield return true;
+                    if (lookName as string == "Oblique" && zoom == 0.2f && label == "day")
+                    {
+                        // Picking on the oblique map: the pillar's top is drawn ~21 blocks north of its
+                        // foot; turning that map point back must find the pillar's column.
+                        var surface = FieldOrNull(dialog, "_surface")!;
+                        var toPlane = surface.GetType().GetMethod("ToPlane")!;
+                        var planeToWorld = surface.GetType().GetMethod("PlaneToWorld")!;
+                        var pillarTop = new System.Numerics.Vector3(sx + 7.5f, Top(sx + 7, sz + 7) + 0.5f, sz + 7.5f);
+                        var plane = (System.Numerics.Vector2)toPlane.Invoke(surface, [pillarTop])!;
+                        var picked = (System.Numerics.Vector2)planeToWorld.Invoke(surface, [plane])!;
+                        metrics["obliquePick"] = new { pillarTop = $"{pillarTop.X},{pillarTop.Y},{pillarTop.Z}", plane = $"{plane.X:0.0},{plane.Y:0.0}", picked = $"{picked.X:0.0},{picked.Y:0.0}" };
+                        Check((int)MathF.Floor(picked.X) == sx + 7 && (int)MathF.Floor(picked.Y) == sz + 7, $"oblique pick finds the pillar: {picked}");
+                    }
                     CloseLargeMap();
                     foreach (var x in Seconds(1)) yield return x;
                 }
@@ -433,6 +471,7 @@ public class Lab : ModLoader
 
     static void Shot(string name)
     {
+        if (Phone) return;
         SettingsManager.ShowGuiInScreenshots = true;
         ScreenCaptureManager.Capture(1280, 720, name + ".png");
     }
@@ -657,7 +696,7 @@ public class Lab : ModLoader
     static Point2 platform, pit;
     static readonly List<object> pixelChecks = [];
 
-    static string SiteFile => Path.Combine(AppContext.BaseDirectory, "lab-site.json");
+    static string SiteFile => Path.Combine(LabDirectory, "lab-site.json");
 
     // The eight cells compared: the platform's outside neighbours (distance 3 from its centre) and the pit's inner edge
     // cells (distance 2), each on the four sides. Which one is screen-left etc. is decided through the map transform.
@@ -1338,7 +1377,7 @@ public static class IsolatedDataDirectory
 {
     public static bool Prefix(ref string __result)
     {
-        __result = Path.Combine(AppContext.BaseDirectory, "isolated-data");
+        __result = Path.Combine(OperatingSystem.IsAndroid() ? "/sdcard/Survivalcraft2.4_API1.9/sctm-lab" : AppContext.BaseDirectory, "isolated-data");
         Directory.CreateDirectory(__result);
         return false;
     }
