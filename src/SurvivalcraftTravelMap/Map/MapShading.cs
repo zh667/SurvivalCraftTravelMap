@@ -46,17 +46,6 @@ public readonly record struct MapPaint(MapLook Look, float Strength, NightTint T
             : new MapPaint(look, strength, NightTint.ForBrightness(brightness), NightTint.NightAmount(brightness));
 }
 
-/// <summary>Plain colours of blocks by number, for drawing the floor under clear water.</summary>
-public static class MapBlockColors
-{
-    private static IReadOnlyDictionary<int, Rgba32> s_colors = new Dictionary<int, Rgba32>();
-
-    public static void Set(IReadOnlyDictionary<int, Rgba32> colors) =>
-        s_colors = colors ?? throw new ArgumentNullException(nameof(colors));
-
-    public static bool TryGet(int content, out Rgba32 color) => s_colors.TryGetValue(content, out color);
-}
-
 /// <summary>
 /// Lights a terrain pixel from its recorded relief the way Diorama (MIT,
 /// github.com/SunkenInTime/diorama, <c>bake/Lighting.java</c>, <c>bake/TileBaker.java</c> and
@@ -163,25 +152,19 @@ public static class MapShading
     /// (TileBaker.mixWater): shallows lighter and more turquoise, deep water darker, so shelves and
     /// trenches read. Diorama lights water like ground and lets the floor show through; in the game
     /// that turned lakes and sea grey-violet under the cool sky light, and Survivalcraft's lakes,
-    /// mostly one to three blocks deep, read as dry sand and dirt (isolated runs, 2026-11-28). So
-    /// only a trace of the floor shows in the shallowest water, and shadows only dim it a little.
+    /// mostly one to three blocks deep, read as dry sand and dirt (isolated runs, 2026-11-28); even a
+    /// trace of a dirt floor turned blue lakes grey. So the floor never shows, and shadows only dim
+    /// water a little.
     /// </summary>
     private static Rgba32 PaintWater(in MapTerrainPixel pixel, Rgba32 color, in MapPaint paint)
     {
         var relief = pixel.Relief;
         var surface = MapColorGrade.Apply(color, pixel.HeightShade, paint.Strength, NightTint.Day);
         var shallow = MathF.Exp(-relief.WaterDepth / 4f);
-        var brightness = (0.85f + (0.4f * shallow)) * (1f - (0.15f * (1f - (relief.Sun / 255f))));
+        var brightness = (0.75f + (0.8f * shallow)) * (1f - (0.15f * (1f - (relief.Sun / 255f))));
         var r = MapColorGrade.ToLinear(surface.R) * brightness;
-        var g = MapColorGrade.ToLinear(surface.G) * brightness * (1f + (0.25f * shallow));
+        var g = MapColorGrade.ToLinear(surface.G) * brightness * (1f + (0.5f * shallow));
         var b = MapColorGrade.ToLinear(surface.B) * brightness;
-        if (MapBlockColors.TryGet(relief.Content, out var floor))
-        {
-            var share = FloorShare * shallow;
-            r += ((MapColorGrade.ToLinear(floor.R) * brightness) - r) * share;
-            g += ((MapColorGrade.ToLinear(floor.G) * brightness) - g) * share;
-            b += ((MapColorGrade.ToLinear(floor.B) * brightness) - b) * share;
-        }
 
         return new Rgba32(
             Night(r, paint.Tint.R),
@@ -189,9 +172,6 @@ public static class MapShading
             Night(b, paint.Tint.B),
             color.A);
     }
-
-    /// <summary>How much of the floor's colour shows through the shallowest water.</summary>
-    private const float FloorShare = 0.15f;
 
     private static byte Night(float linear, float multiplier)
     {

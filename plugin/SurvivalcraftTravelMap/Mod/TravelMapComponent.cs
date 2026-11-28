@@ -670,7 +670,6 @@ public sealed class TravelMapComponent : Component, IUpdateable
                 _terrainMapSource = terrainSource;
                 terrainSource.TextureColors = BuildBlockTextureColors();
                 var sampler = new TerrainMapSampler(terrainSource, stream);
-                MapBlockColors.Set(BuildFloorColors(sampler, terrainSource));
                 _explorationRecorder = new ExplorationRecorder(sampler, _tileStore);
                 _reliefBaker = new ReliefBaker(_tileStore, BuildEmittedLightTable());
                 _caveSampler = new CaveMapSampler(terrainSource, sampler);
@@ -683,31 +682,6 @@ public sealed class TravelMapComponent : Component, IUpdateable
         {
             Engine.Log.Warning($"[TravelMap] Terrain map colors could not be loaded: {exception.Message}");
         }
-    }
-
-    /// <summary>
-    /// Plain block colours for the floor under clear water: the palette's fixed colours, then the
-    /// texture colours of blocks it doesn't list. Blocks the biome tints (grass) are left out.
-    /// </summary>
-    private static Dictionary<int, Rgba32> BuildFloorColors(
-        TerrainMapSampler sampler,
-        SurvivalcraftTerrainMapSource terrainSource)
-    {
-        var colors = new Dictionary<int, Rgba32>();
-        foreach (var (content, pixel) in sampler.BlockPixels)
-        {
-            if (!pixel.NeedChangeWithEnvironment && pixel.Color.A != 0)
-            {
-                colors[content] = pixel.Color;
-            }
-        }
-
-        foreach (var (content, color) in terrainSource.TextureColors)
-        {
-            colors.TryAdd(content, color);
-        }
-
-        return colors;
     }
 
     private IReadOnlyDictionary<int, Rgba32> BuildBlockTextureColors()

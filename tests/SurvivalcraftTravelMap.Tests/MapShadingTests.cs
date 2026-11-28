@@ -44,14 +44,13 @@ public sealed class MapShadingTests
     }
 
     [Fact]
-    public void Shallow_water_shows_its_floor_and_deep_water_does_not()
+    public void Shallow_water_is_lighter_and_more_turquoise_than_deep_water()
     {
-        MapBlockColors.Set(new Dictionary<int, Rgba32> { [7] = new(211, 196, 149, 255) });
         var shallow = MapShading.Paint(Pixel(water: 2, content: 7) with { Color = Water }, Water, Day);
         var deep = MapShading.Paint(Pixel(water: 20, content: 7) with { Color = Water }, Water, Day);
 
-        Assert.True(Luminance(shallow) > Luminance(deep) + 30, $"shallow {shallow}, deep {deep}");
-        Assert.True(shallow.G > shallow.R, $"shallows over sand read turquoise: {shallow}");
+        Assert.True(Luminance(shallow) > Luminance(deep) * 1.3f, $"shallow {shallow}, deep {deep}");
+        Assert.True(shallow.G - shallow.B > deep.G - deep.B, $"shallows read more turquoise: {shallow} vs {deep}");
     }
 
     [Fact]
