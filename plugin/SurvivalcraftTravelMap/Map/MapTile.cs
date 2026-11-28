@@ -35,6 +35,11 @@ public sealed class MapTile
     // screen's top-left. Re-recording the whole chunk clears its bit.
     private ushort _staleShadeChunks;
 
+    // One bit per chunk whose sun, sky and glow have not been worked out from all the land around
+    // it (ReliefBaker): set when the chunk is recorded, cleared once worked out with everything its
+    // rays reach explored.
+    private ushort _provisionalReliefChunks;
+
     public MapTile(int tileX, int tileZ)
         : this(
             tileX,
@@ -87,7 +92,8 @@ public sealed class MapTile
         byte[] heightShades,
         byte[] seasons,
         ushort staleShadeChunks,
-        byte[] relief)
+        byte[] relief,
+        ushort provisionalReliefChunks = 0)
     {
         ArgumentNullException.ThrowIfNull(explored);
         ArgumentNullException.ThrowIfNull(relief);
@@ -131,6 +137,7 @@ public sealed class MapTile
         _seasons = seasons;
         _staleShadeChunks = staleShadeChunks;
         _relief = relief;
+        _provisionalReliefChunks = provisionalReliefChunks;
     }
 
     public int TileX { get; }
@@ -202,7 +209,8 @@ public sealed class MapTile
         ReadOnlySpan<Rgba32> colors,
         ReadOnlySpan<byte> heightShades,
         ReadOnlySpan<byte> seasons,
-        ReadOnlySpan<MapRelief> relief)
+        ReadOnlySpan<MapRelief> relief,
+        bool reliefComplete = true)
     {
         if ((uint)x >= Size)
         {
@@ -294,7 +302,11 @@ public sealed class MapTile
                 }
             }
 
-            _staleShadeChunks &= (ushort)~GetFullyCoveredChunkMask(x, z, endX, endZ);
+            var covered = (ushort)GetFullyCoveredChunkMask(x, z, endX, endZ);
+            _staleShadeChunks &= (ushort)~covered;
+            _provisionalReliefChunks = !relief.IsEmpty && !reliefComplete
+                ? (ushort)(_provisionalReliefChunks | covered)
+                : (ushort)(_provisionalReliefChunks & ~covered);
             _version++;
         }
     }
@@ -334,6 +346,81 @@ public sealed class MapTile
         lock (_sync)
         {
             return (_staleShadeChunks & bit) == 0;
+        }
+    }
+
+    /// <summary>
+    /// Writes the sun, sky and glow <see cref="ReliefBaker"/> worked out for the 16 x 16 chunk at
+    /// local (<paramref name="x"/>, <paramref name="z"/>), to the pixels that have relief.
+    /// </summary>
+    public void SetReliefLight(
+        int x,
+        int z,
+        ReadOnlySpan<byte> sun,
+        ReadOnlySpan<byte> sky,
+        ReadOnlySpan<byte> glow,
+        bool complete)
+    {
+        ValidateRegion(x, z, ChunkSize, ChunkSize);
+        if (sun.Length != ChunkSize * ChunkSize || sky.Length != sun.Length || glow.Length != sun.Length)
+        {
+            throw new ArgumentException("Each value must be given for every pixel of the chunk.");
+        }
+
+        lock (_sync)
+        {
+            var changed = false;
+            for (var localZ = 0; localZ < ChunkSize; localZ++)
+            {
+                for (var localX = 0; localX < ChunkSize; localX++)
+                {
+                    var offset = ((((z + localZ) * Size) + x + localX) * MapRelief.ByteCount);
+                    if (_relief[offset] == 0)
+                    {
+                        continue;
+                    }
+
+                    var source = (localZ * ChunkSize) + localX;
+                    changed |= _relief[offset + 1] != sun[source]
+                        || _relief[offset + 2] != sky[source]
+                        || _relief[offset + 4] != glow[source];
+                    _relief[offset + 1] = sun[source];
+                    _relief[offset + 2] = sky[source];
+                    _relief[offset + 4] = glow[source];
+                }
+            }
+
+            var bit = (ushort)(1 << GetChunkBit(x, z));
+            var provisional = complete
+                ? (ushort)(_provisionalReliefChunks & ~bit)
+                : (ushort)(_provisionalReliefChunks | bit);
+            changed |= provisional != _provisionalReliefChunks;
+            _provisionalReliefChunks = provisional;
+            if (changed)
+            {
+                _version++;
+            }
+        }
+    }
+
+    /// <summary>True while the chunk at local pixel (x, z) has relief not yet worked out from all the land around it.</summary>
+    public bool IsChunkReliefProvisional(int x, int z)
+    {
+        var bit = 1 << GetChunkBit(x, z);
+        lock (_sync)
+        {
+            return (_provisionalReliefChunks & bit) != 0;
+        }
+    }
+
+    internal ushort ProvisionalReliefChunks
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _provisionalReliefChunks;
+            }
         }
     }
 
@@ -568,7 +655,8 @@ public sealed class MapTile
                 (byte[])_heightShades.Clone(),
                 (byte[])_seasons.Clone(),
                 _staleShadeChunks,
-                (byte[])_relief.Clone());
+                (byte[])_relief.Clone(),
+                _provisionalReliefChunks);
         }
     }
 

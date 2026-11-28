@@ -220,6 +220,10 @@ internal sealed class MiniMapTerrainTextureModel
     // The season a fill batch paints with. Written on the render thread only while no batch is in
     // flight, so a background batch always sees one consistent value.
     private MapSeason _fillSeason;
+
+    // The look the painted cells were painted for, and the paint fills use.
+    private MapLook _paintedLook = MapLook.Flat;
+    private MapPaint _fillPaint = MapPaint.FlatDay(1f);
     private Rgba32[] _presentedPixels = [];
     private int _presentedTextureSize;
     private int _presentedTexelBlocks;
@@ -386,6 +390,16 @@ internal sealed class MiniMapTerrainTextureModel
         }
 
         _fillSeason = _season;
+
+        // A change of look repaints the same way. The night does not: it is a per-frame tint.
+        var look = LookSource();
+        if (look != _paintedLook)
+        {
+            _paintedLook = look;
+            MarkPaintedCellsForRepaint();
+        }
+
+        _fillPaint = MapPaint.For(look, 0f, 1f, tintPerFrame: true);
 
         var viewport = transform.ViewportSize;
         if (!float.IsFinite(viewport.X)
@@ -650,6 +664,12 @@ internal sealed class MiniMapTerrainTextureModel
 
     /// <summary>Where map colours get the season from; the widget's default is the live world.</summary>
     internal Func<MapSeason> SeasonSource { get; set; } = static () => MapSeason.Current;
+
+    /// <summary>The map look; the renderer reads it from the settings.</summary>
+    internal Func<MapLook> LookSource { get; set; } = static () => MapLook.Flat;
+
+    /// <summary>Paints each texel; the glow layer uses <see cref="MapShading.Glow"/>.</summary>
+    internal TerrainPainter Painter { get; set; } = MapShading.Paint;
 
     private void MarkPaintedCellsForRepaint()
     {
@@ -1225,7 +1245,7 @@ internal sealed class MiniMapTerrainTextureModel
         var size = _textureSize;
         var texelBlocks = _texelBlocks;
         var aggregate = texelBlocks > 1 ? session as IExploredMapAggregateReadSession : null;
-        var strength = _bakedShadingStrength;
+        var paint = _fillPaint with { Strength = _bakedShadingStrength };
         var startTexelX = cellX * _cellTexels;
         var startTexelZ = cellZ * _cellTexels;
         var cellWorldX = _originX + ((long)startTexelX * texelBlocks);
@@ -1256,11 +1276,10 @@ internal sealed class MiniMapTerrainTextureModel
                 // Bake relief shading at full brightness; the day/night tint is applied per frame
                 // by the widget as a vertex color, so light changes never invalidate this cache.
                 _pixels[rowIndex + x] = found
-                    ? MapColorGrade.Apply(
+                    ? Painter(
+                        pixel,
                         SeasonalTerrainColor.Resolve(pixel.Color, pixel.Season, _fillSeason),
-                        pixel.HeightShade,
-                        strength,
-                        NightTint.Day)
+                        paint)
                     : default;
             }
         }
@@ -1275,7 +1294,7 @@ internal sealed class MiniMapTerrainTextureModel
     {
         var size = _textureSize;
         var texelBlocks = _texelBlocks;
-        var strength = _bakedShadingStrength;
+        var paint = _fillPaint with { Strength = _bakedShadingStrength };
         var startTexelX = cellX * _cellTexels;
         var startTexelZ = cellZ * _cellTexels;
         var cellWorldX = _originX + ((long)startTexelX * texelBlocks);
@@ -1297,11 +1316,10 @@ internal sealed class MiniMapTerrainTextureModel
             {
                 var worldX = (int)(cellWorldX + ((long)blockX * texelBlocks));
                 var color = session.TryGetExploredTerrainPixel(worldX, worldZ, out var pixel)
-                    ? MapColorGrade.Apply(
+                    ? Painter(
+                        pixel,
                         SeasonalTerrainColor.Resolve(pixel.Color, pixel.Season, _fillSeason),
-                        pixel.HeightShade,
-                        strength,
-                        NightTint.Day)
+                        paint)
                     : default;
                 for (var z = 0; z < CoarseFactor; z++)
                 {

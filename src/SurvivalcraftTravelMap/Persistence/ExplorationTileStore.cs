@@ -471,6 +471,42 @@ public sealed class ExplorationTileStore
         return tile.IsChunkShadeCurrent(x, z);
     }
 
+    /// <summary>True while the chunk at local pixel (x, z) of a known tile has relief worked out without all its neighbours.</summary>
+    public bool IsChunkReliefProvisional(int tileX, int tileZ, int x, int z)
+    {
+        MapTile.ValidateRegion(x, z, 1, 1);
+        var key = new TileKey(tileX, tileZ);
+        MapTile tile;
+        lock (_sync)
+        {
+            if (!_knownTiles.Contains(key))
+            {
+                return false;
+            }
+
+            if (_cache.TryGetValue(key, out var cached))
+            {
+                Touch(cached);
+                tile = cached.Tile;
+            }
+            else
+            {
+                if (!MakeRoomForNewEntry())
+                {
+                    // Cannot look now; the caller asks again later.
+                    return false;
+                }
+
+                tile = Load(key);
+                var node = _lru.AddFirst(key);
+                _cache.Add(key, new CacheEntry(tile, node));
+                TrimCleanEntries();
+            }
+        }
+
+        return tile.IsChunkReliefProvisional(x, z);
+    }
+
     public MapTile GetOrLoad(int tileX, int tileZ)
     {
         var key = new TileKey(tileX, tileZ);

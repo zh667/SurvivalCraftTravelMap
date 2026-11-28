@@ -303,6 +303,8 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
     private MiniMapTerrainTextureOptions _terrainTextureOptions =
         MiniMapTerrainTextureOptions.MiniMap;
     private Texture2D? _terrainTexture;
+    private Texture2D? _glowTexture;
+    private MiniMapTerrainTextureModel? _glowTextureModel;
     private Action? _deviceResetHandler;
     private bool _ownsGraphicsResources;
     private bool _terrainTexturePathBroken;
@@ -420,6 +422,7 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
 
             _terrainTextureOptions = value;
             _terrainTextureModel = null;
+            _glowTextureModel = null;
         }
     }
 
@@ -429,7 +432,11 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
     /// exploration, so without this the previous layer stays on screen until the budgeted refill
     /// catches up.
     /// </summary>
-    public void InvalidateTerrainCache() => _terrainTextureModel?.InvalidateContent();
+    public void InvalidateTerrainCache()
+    {
+        _terrainTextureModel?.InvalidateContent();
+        _glowTextureModel?.InvalidateContent();
+    }
 
     public bool ApplyConfiguredMiniMapOrientation { get; set; }
 
@@ -683,7 +690,10 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
         UpdateFrameTransform(viewport);
         MiniMapTerrainTextureModel.BackgroundFillFailureReporter ??= static fault =>
             Engine.Log.Warning($"[TravelMap] Background terrain fill failed; filling inline: {fault}");
-        _terrainTextureModel ??= new MiniMapTerrainTextureModel(_terrainTextureOptions);
+        _terrainTextureModel ??= new MiniMapTerrainTextureModel(_terrainTextureOptions)
+        {
+            LookSource = () => _settings.MapLook,
+        };
         var uploadRequired = _terrainTextureModel.Update(
             _pixelSource,
             Transform,
@@ -702,7 +712,11 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
             _ownsGraphicsResources = true;
             if (_deviceResetHandler is null)
             {
-                _deviceResetHandler = () => _terrainTextureModel?.InvalidateUpload();
+                _deviceResetHandler = () =>
+                {
+                    _terrainTextureModel?.InvalidateUpload();
+                    _glowTextureModel?.InvalidateUpload();
+                };
                 Display.DeviceReset += _deviceResetHandler;
             }
 
@@ -769,10 +783,96 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
 
             terrainBatch.TransformTriangles(_drawTransform, triangleStart);
             terrainBatch.Flush(PrimitivesRenderer2D.ViewportMatrix(), clearAfterFlush: true);
+            DrawGlowLayer(dc, geometry, NightTint.NightAmount(brightness));
         }
 
         return true;
     }
+
+    /// <summary>
+    /// Torch light at night, for the looks with light and shade: a coarse texture of warm glow
+    /// (<see cref="MapShading.Glow"/>) added over the terrain at the night's strength. Kept apart
+    /// from the terrain so the night stays a per-frame tint and never repaints the map, and so the
+    /// glow is not dimmed with everything else.
+    /// </summary>
+    private void DrawGlowLayer(DrawContext dc, MapShapeGeometry geometry, float night)
+    {
+        if (!_settings.MapLook.Glows() || night <= 0.02f)
+        {
+            return;
+        }
+
+        _glowTextureModel ??= new MiniMapTerrainTextureModel(_terrainTextureOptions with
+        {
+            MaxTextureSize = Math.Min(GlowTextureSize, _terrainTextureOptions.MaxTextureSize),
+        })
+        {
+            LookSource = () => _settings.MapLook,
+            Painter = MapShading.Glow,
+        };
+        var uploadRequired = _glowTextureModel.Update(
+            _pixelSource,
+            Transform,
+            _settings.HeightShadingStyle.ToStrength(),
+            Time.FrameStartTime);
+        var textureSize = _glowTextureModel.TextureSize;
+        if (textureSize <= 0)
+        {
+            return;
+        }
+
+        if (_glowTexture is null || _glowTexture.Width != textureSize)
+        {
+            _glowTexture?.Dispose();
+            _glowTexture = new Texture2D(textureSize, textureSize, 1, ColorFormat.Rgba8888);
+            uploadRequired = true;
+        }
+
+        if (uploadRequired)
+        {
+            UploadTerrainTexturePixels(_glowTexture, _glowTextureModel.Pixels);
+        }
+
+        var triangles = MiniMapTerrainTextureQuad.BuildTriangles(
+            Transform,
+            geometry,
+            _glowTextureModel.OriginX,
+            _glowTextureModel.OriginZ,
+            _glowTextureModel.SpanBlocks);
+        if (triangles.Count < 3)
+        {
+            return;
+        }
+
+        var batch = dc.PrimitivesRenderer2D.TexturedBatch(
+            _glowTexture,
+            useAlphaTest: false,
+            0,
+            DepthStencilState.None,
+            blendState: BlendState.Additive,
+            samplerState: SamplerState.LinearClamp);
+        var start = batch.TriangleVertices.Count;
+        var strength = (byte)Math.Clamp((int)MathF.Round(night * MapShading.GlowStrength * 255f), 0, 255);
+        var color = new Color(strength, strength, strength, byte.MaxValue);
+        for (var index = 0; index <= triangles.Count - 3; index += 3)
+        {
+            batch.QueueTriangle(
+                ToEngine(triangles[index].Position),
+                ToEngine(triangles[index + 1].Position),
+                ToEngine(triangles[index + 2].Position),
+                0f,
+                ToEngine(triangles[index].TexCoord),
+                ToEngine(triangles[index + 1].TexCoord),
+                ToEngine(triangles[index + 2].TexCoord),
+                color);
+        }
+
+        batch.TransformTriangles(_drawTransform, start);
+        batch.Flush(PrimitivesRenderer2D.ViewportMatrix(), clearAfterFlush: true);
+    }
+
+    /// <summary>The glow is soft, so its texture is coarse: a quarter of the large map's texels per side at most.</summary>
+    private const int GlowTextureSize = 256;
 
     // Netmod engine: the generic array overload marshals correctly (GCHandle + glTexImage2D).
     // The plugin (SCAPI) edition overrides this call site — its engine's array overload passes the
@@ -809,7 +909,8 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
                 Transform,
                 terrainBrightness,
                 this,
-                _settings.HeightShadingStyle.ToStrength());
+                _settings.HeightShadingStyle.ToStrength(),
+                _settings.MapLook);
         }
 
         _drawWaypoints = _waypoints();
@@ -1536,6 +1637,8 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
 
         _terrainTexture?.Dispose();
         _terrainTexture = null;
+        _glowTexture?.Dispose();
+        _glowTexture = null;
         _ownsGraphicsResources = false;
     }
 

@@ -9,7 +9,24 @@ public sealed class TerrainChunkExplorationScheduler
     private int _coverageCursor;
     private TerrainChunkCoordinate? _center;
 
+    // Chunks to record again although the map already has them: their blocks changed (the player
+    // built or dug), or a change nearby can throw a shadow on them. Kept until recorded.
+    private readonly HashSet<TerrainChunkCoordinate> _forced = [];
+
     public int PendingCount => _pending.Count;
+
+    /// <summary>
+    /// Records a chunk again even though the map counts it explored: now if it is in view,
+    /// otherwise when it next comes into view.
+    /// </summary>
+    public void RequestRecord(TerrainChunkCoordinate chunk)
+    {
+        _forced.Add(chunk);
+        if (_visible.Contains(chunk))
+        {
+            EnqueueLast(chunk);
+        }
+    }
 
     public bool ObservePlayerPosition(int worldX, int worldZ)
     {
@@ -96,6 +113,11 @@ public sealed class TerrainChunkExplorationScheduler
 
         foreach (var candidate in candidates)
         {
+            if (_forced.Contains(candidate))
+            {
+                continue;
+            }
+
             if (isFullyExplored(candidate))
             {
                 MarkCompleted(candidate);
@@ -148,6 +170,7 @@ public sealed class TerrainChunkExplorationScheduler
 
     public void MarkCompleted(TerrainChunkCoordinate chunk)
     {
+        _forced.Remove(chunk);
         if (_nodes.Remove(chunk, out var node))
         {
             _pending.Remove(node);
@@ -158,6 +181,7 @@ public sealed class TerrainChunkExplorationScheduler
     {
         _pending.Clear();
         _nodes.Clear();
+        _forced.Clear();
         _visible.Clear();
         _visibleNearestFirst = Array.Empty<TerrainChunkCoordinate>();
         _coverageCursor = 0;

@@ -99,6 +99,9 @@ public sealed class TerrainMapSampler
         _blockPixels = BlockPixelData.ValidateAndCopy(blockPixels);
     }
 
+    /// <summary>The bundled palette, by block number.</summary>
+    internal IReadOnlyDictionary<int, BlockPixelData> BlockPixels => _blockPixels;
+
     public Rgba32 Sample(int x, int z)
     {
         return SampleCore(x, z).Color;
@@ -488,9 +491,11 @@ public sealed class TerrainMapSampler
         return true;
     }
 
-    private readonly ReliefCalculator _reliefCalculator = new();
-
-    private void SampleRelief(
+    /// <summary>
+    /// The relief as recorded: height, water and block. Sun and sky start open and glow dark;
+    /// <see cref="ReliefBaker"/> works them out from the stored map around the chunk.
+    /// </summary>
+    private static void SampleRelief(
         TerrainChunkCoordinate chunk,
         ReadOnlySpan<int> heights,
         int heightGridSize,
@@ -498,28 +503,6 @@ public sealed class TerrainMapSampler
         ReadOnlySpan<byte> waterDepths,
         Span<MapRelief> relief)
     {
-        Span<byte> sun = stackalloc byte[TerrainChunkCoordinate.PixelCount];
-        Span<byte> sky = stackalloc byte[TerrainChunkCoordinate.PixelCount];
-        Span<byte> glow = stackalloc byte[TerrainChunkCoordinate.PixelCount];
-        lock (_reliefCalculator)
-        {
-            _reliefCalculator.Fill(chunk, _terrain.TryGetSurfaceColumn);
-
-            // The chunk's own columns as just sampled, whatever the source says about them.
-            for (var localZ = 0; localZ < TerrainChunkCoordinate.Size; localZ++)
-            {
-                for (var localX = 0; localX < TerrainChunkCoordinate.Size; localX++)
-                {
-                    _reliefCalculator.SetHeight(
-                        ReliefCalculator.Before + localX,
-                        ReliefCalculator.Before + localZ,
-                        heights[((localZ + 1) * heightGridSize) + localX + 1]);
-                }
-            }
-
-            _reliefCalculator.Compute(sun, sky, glow);
-        }
-
         for (var localZ = 0; localZ < TerrainChunkCoordinate.Size; localZ++)
         {
             for (var localX = 0; localX < TerrainChunkCoordinate.Size; localX++)
@@ -528,10 +511,10 @@ public sealed class TerrainMapSampler
                 var height = heights[((localZ + 1) * heightGridSize) + localX + 1];
                 relief[index] = new MapRelief(
                     MapRelief.EncodeHeight(height),
-                    sun[index],
-                    sky[index],
+                    byte.MaxValue,
+                    byte.MaxValue,
                     waterDepths[index],
-                    glow[index],
+                    0,
                     (ushort)Math.Clamp(contents[index], 0, ushort.MaxValue));
             }
         }

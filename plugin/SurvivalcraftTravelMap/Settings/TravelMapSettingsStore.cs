@@ -518,6 +518,9 @@ public sealed class TravelMapSettingsStore
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? HeightShadingStyle { get; set; }
 
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? MapLook { get; set; }
+
         public bool AcceptTeleportInvitations { get; set; } = true;
 
         public bool ShowCreatureMarkers { get; set; } = true;
@@ -580,6 +583,7 @@ public sealed class TravelMapSettingsStore
                 ShowCoordinates = ShowCoordinates,
                 UseDayNightTint = UseDayNightTint,
                 HeightShadingStyle = ParseHeightShadingStyle(HeightShadingStyle, UseHeightShading),
+                MapLook = ParseMapLook(MapLook),
                 AcceptTeleportInvitations = AcceptTeleportInvitations,
                 ShowCreatureMarkers = ShowCreatureMarkers,
                 ShowBirdMarkers = ShowBirdMarkers,
@@ -613,6 +617,7 @@ public sealed class TravelMapSettingsStore
             ShowCoordinates = settings.ShowCoordinates,
             UseDayNightTint = settings.UseDayNightTint,
             HeightShadingStyle = settings.HeightShadingStyle.ToString(),
+            MapLook = settings.MapLook.ToString(),
             UseHeightShading = settings.HeightShadingStyle
                 != global::SurvivalcraftTravelMap.Settings.HeightShadingStyle.Off,
             AcceptTeleportInvitations = settings.AcceptTeleportInvitations,
@@ -637,6 +642,12 @@ public sealed class TravelMapSettingsStore
             NightMinimumBrightness = settings.NightMinimumBrightness,
             ExtensionData = extensionData,
         };
+
+        private static global::SurvivalcraftTravelMap.Map.MapLook ParseMapLook(string? value) =>
+            Enum.TryParse<global::SurvivalcraftTravelMap.Map.MapLook>(value, ignoreCase: false, out var parsed)
+            && Enum.IsDefined(parsed)
+                ? parsed
+                : global::SurvivalcraftTravelMap.Map.MapLook.Shaded;
 
         private static global::SurvivalcraftTravelMap.Settings.LargeMapDetail ParseLargeMapDetail(
             string? value) =>

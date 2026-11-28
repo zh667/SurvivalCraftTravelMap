@@ -88,6 +88,19 @@ public static class MapColorGrade
 
     private static float Hue(float relative) => MathF.Max(0f, 1f + ((relative - 1f) * Temperature));
 
+    internal static float ToLinear(byte srgb) => SrgbToLinear[srgb];
+
+    /// <summary>Linear light to sRGB in 0..1 (clamped).</summary>
+    internal static float ToSrgbFloat(float linear)
+    {
+        if (!(linear > 0f))
+        {
+            return 0f;
+        }
+
+        return linear >= 1f ? 1f : LinearToSrgb[(int)(linear * LinearSteps)] / 255f;
+    }
+
     internal static float Luminance(float r, float g, float b) => (0.2126f * r) + (0.7152f * g) + (0.0722f * b);
 
     private static byte ToSrgb(float linear)
@@ -175,6 +188,17 @@ public readonly record struct NightTint(float R, float G, float B)
     /// The tint for a map brightness from <see cref="DayNightBrightness"/>: 1 by day, the night
     /// minimum at night. The blue grows as the brightness falls, so dusk turns blue gradually.
     /// </summary>
+    /// <summary>How far into the night a map brightness is: 0 by day, 1 at the darkest night setting.</summary>
+    public static float NightAmount(float brightness)
+    {
+        var b = Math.Clamp(float.IsFinite(brightness) ? brightness : 1f, 0f, 1f);
+        return Math.Clamp((1f - b) / (1f - DarkestNight), 0f, 1f);
+    }
+
+    /// <summary>The tint at a night amount (the inverse of <see cref="NightAmount"/>).</summary>
+    public static NightTint ForNight(float night) =>
+        ForBrightness(1f - (Math.Clamp(night, 0f, 1f) * (1f - DarkestNight)));
+
     public static NightTint ForBrightness(float brightness)
     {
         var b = Math.Clamp(float.IsFinite(brightness) ? brightness : 1f, 0f, 1f);

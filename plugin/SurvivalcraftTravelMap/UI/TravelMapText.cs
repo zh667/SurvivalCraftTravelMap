@@ -43,6 +43,13 @@ internal static class TravelMapText
         _ => string.Empty,
     };
 
+    public static string MapLook(global::SurvivalcraftTravelMap.Map.MapLook look) => look switch
+    {
+        global::SurvivalcraftTravelMap.Map.MapLook.Flat => Get("mapLookFlat", "平面"),
+        global::SurvivalcraftTravelMap.Map.MapLook.Oblique => Get("mapLookOblique", "立体"),
+        _ => Get("mapLookShaded", "光影"),
+    };
+
     public static string HeightShading(HeightShadingStyle style) => style switch
     {
         HeightShadingStyle.Off => Get("heightShadingOff", "关闭"),

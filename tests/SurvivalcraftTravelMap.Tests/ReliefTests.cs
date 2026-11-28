@@ -209,3 +209,140 @@ public sealed class ReliefTests
         Assert.Equal(1, pixel.Relief.Content);
     }
 }
+
+public sealed class ProvisionalReliefTests
+{
+    private const int Size = TerrainChunkCoordinate.Size;
+
+    private sealed class UnusedTerrain(Func<TerrainChunkCoordinate, bool> loaded) : ITerrainMapSource
+    {
+        public Func<TerrainChunkCoordinate, bool> Loaded { get; set; } = loaded;
+
+        public int SurfaceReads { get; private set; }
+
+        public bool IsColumnReady(int x, int z) => Loaded(TerrainChunkCoordinate.FromWorld(x, z));
+
+        public bool IsChunkSurfaceReady(TerrainChunkCoordinate chunk) => Loaded(chunk);
+
+        public int GetTopHeight(int x, int z) => 64;
+
+        public int GetContent(int x, int y, int z) => y <= 64 ? 1 : 0;
+
+        public int GetSeasonalTemperature(int x, int z) => 8;
+
+        public int GetSeasonalHumidity(int x, int z) => 8;
+
+        public bool TryGetSurfaceColumn(int x, int z, out int height, out int emittedLight)
+        {
+            SurfaceReads++;
+            emittedLight = 0;
+            height = 64;
+            return Loaded(TerrainChunkCoordinate.FromWorld(x, z));
+        }
+    }
+
+    private static (ExplorationTileStore Store, ExplorationRecorder Recorder, ReliefBaker Baker) Map(TemporaryDirectory directory)
+    {
+        var terrain = new FakeTerrainMapSource(topHeight: 64, defaultContent: 1);
+        // A 56-block, 9-wide tower in chunk (2, 2); the sun stands toward +X / +Z, so its shadow falls
+        // toward -X / -Z, across into chunks (1, 1) and (0, 0).
+        for (var z = 37; z < 46; z++)
+        {
+            for (var x = 37; x < 46; x++)
+            {
+                terrain.SetTopHeight(x, z, 120);
+            }
+        }
+
+        var store = new ExplorationTileStore(directory.Path);
+        var recorder = new ExplorationRecorder(new TerrainMapSampler(terrain, TerrainMapSamplerTests.CreatePixelData()), store);
+        return (store, recorder, new ReliefBaker(store, _ => 0));
+    }
+
+    private static byte SunAt(ExplorationTileStore store, int x, int z)
+    {
+        Assert.True(store.GetOrLoad(0, 0).TryGetTerrainPixel(x, z, out var pixel));
+        return pixel.Relief.Sun;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Shadows_cross_chunks_and_do_not_depend_on_the_order_chunks_were_recorded(bool reversed)
+    {
+        using var directory = new TemporaryDirectory();
+        var (store, recorder, baker) = Map(directory);
+        var chunks = Enumerable.Range(0, 5).SelectMany(cz => Enumerable.Range(0, 5).Select(cx => new TerrainChunkCoordinate(cx, cz))).ToList();
+        if (reversed)
+        {
+            chunks.Reverse();
+        }
+
+        foreach (var chunk in chunks)
+        {
+            Assert.Equal(ExplorationRecordResult.Recorded, recorder.RecordChunk(chunk));
+            baker.MarkRecorded(chunk);
+            baker.BakePending(int.MaxValue);
+        }
+
+        Assert.True(SunAt(store, 30, 30) < 128, $"shadow of the tower: {SunAt(store, 30, 30)}");
+        Assert.True(SunAt(store, 15, 15) < 128, $"shadow crossing into chunk (0, 0): {SunAt(store, 15, 15)}");
+        Assert.Equal(byte.MaxValue, SunAt(store, 52, 52));
+        // (1, 1) sees explored land as far as its rays reach; (0, 0) borders unexplored land.
+        Assert.False(store.GetOrLoad(0, 0).IsChunkReliefProvisional(16, 16));
+        Assert.True(store.GetOrLoad(0, 0).IsChunkReliefProvisional(0, 0));
+    }
+
+    [Fact]
+    public void A_chunk_worked_out_before_the_land_around_it_was_explored_is_finished_when_it_is()
+    {
+        using var directory = new TemporaryDirectory();
+        var (store, recorder, baker) = Map(directory);
+        var corner = new TerrainChunkCoordinate(1, 1);
+
+        recorder.RecordChunk(corner);
+        baker.MarkRecorded(corner);
+        baker.BakePending(int.MaxValue);
+        Assert.True(store.GetOrLoad(0, 0).IsChunkReliefProvisional(16, 16));
+        Assert.Equal(byte.MaxValue, SunAt(store, 30, 30));
+
+        foreach (var chunk in Enumerable.Range(0, 5).SelectMany(cz => Enumerable.Range(0, 5).Select(cx => new TerrainChunkCoordinate(cx, cz))))
+        {
+            if (chunk == corner)
+            {
+                continue;
+            }
+
+            recorder.RecordChunk(chunk);
+            baker.MarkRecorded(chunk);
+        }
+
+        baker.BakePending(int.MaxValue);
+        Assert.False(store.GetOrLoad(0, 0).IsChunkReliefProvisional(16, 16));
+        Assert.True(SunAt(store, 30, 30) < 128);
+    }
+
+    [Fact]
+    public void Unloaded_neighbours_are_taken_at_the_chunk_edge_height_not_as_open_ground()
+    {
+        // A pit: the chunk at 50, the loaded ground around it at 64. With the neighbours unloaded,
+        // the pit's edge columns see their own height outside, not a drop to nothing.
+        var calculator = new ReliefCalculator();
+        for (var gz = 0; gz < ReliefCalculator.GridSize; gz++)
+        {
+            for (var gx = 0; gx < ReliefCalculator.GridSize; gx++)
+            {
+                var inside = gx >= ReliefCalculator.Before && gx < ReliefCalculator.Before + Size
+                    && gz >= ReliefCalculator.Before && gz < ReliefCalculator.Before + Size;
+                calculator.SetColumn(gx, gz, inside ? 50 : ReliefCalculator.Unknown, 0);
+            }
+        }
+
+        var sun = new byte[Size * Size];
+        var sky = new byte[Size * Size];
+        calculator.Compute(sun, sky, new byte[Size * Size]);
+
+        Assert.False(calculator.Complete);
+        Assert.All(sky, value => Assert.Equal(byte.MaxValue, value));
+    }
+}

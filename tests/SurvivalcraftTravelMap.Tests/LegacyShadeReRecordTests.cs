@@ -257,6 +257,7 @@ internal static class LegacyTileFormat
 {
     private const int ChecksumLength = 32;
     private const int StaleShadeMaskLength = 2;
+    private const int ProvisionalReliefMaskLength = 2;
 
     public static MemoryStream Convert(byte[] compressedCurrent, byte version)
     {
@@ -265,9 +266,9 @@ internal static class LegacyTileFormat
         using var payloadStream = new MemoryStream();
         inflater.CopyTo(payloadStream);
         var currentPayload = payloadStream.ToArray();
-        var stripped = MapTile.ReliefByteCount + version switch
+        var stripped = MapTile.ReliefByteCount + ProvisionalReliefMaskLength + version switch
         {
-            >= 6 => -MapTile.ReliefByteCount,
+            >= 6 => -MapTile.ReliefByteCount - ProvisionalReliefMaskLength,
             5 => 0,
             4 => StaleShadeMaskLength,
             3 => MapTile.SeasonByteCount + StaleShadeMaskLength,

@@ -139,7 +139,47 @@ public class Lab : ModLoader
         var settings = Field<TravelMapSettings>(Map, "_settings");
         settings.ShowCreatureMarkers = false;
         settings.UseDayNightTint = true;
+        var lookProperty = settings.GetType().GetProperty("MapLook");
         var spawn = data.ComponentPlayer.ComponentBody.Position;
+        var terrain = GameManager.Project.FindSubsystem<SubsystemTerrain>(true);
+
+        // Something to cast a shadow and something to glow: a 25-block granite pillar east-south of
+        // the spawn and a ring of torches around it, on the ground as generated.
+        var sx = (int)MathF.Floor(spawn.X);
+        var sz = (int)MathF.Floor(spawn.Z);
+        int Top(int x, int z) => terrain.Terrain.GetTopHeight(x, z);
+        for (var dz = 0; dz < 3; dz++)
+        {
+            for (var dx = 0; dx < 3; dx++)
+            {
+                var px = sx + 6 + dx;
+                var pz = sz + 6 + dz;
+                var ground = Top(px, pz);
+                for (var y = ground + 1; y <= ground + 25; y++) terrain.ChangeCell(px, y, pz, 3);
+            }
+        }
+
+        // Torches standing on dry ground (data 4: on a floor), the nearest land to a few spots.
+        var torches = new List<string>();
+        foreach (var (dx, dz) in new[] { (-6, -6), (-6, 0), (0, -6), (-10, -3), (-3, -10), (12, -4) })
+        {
+            for (var r = 0; r < 6; r++)
+            {
+                var tx = sx + dx + r;
+                var tz = sz + dz;
+                var top = Top(tx, tz);
+                var below = terrain.Terrain.GetCellContents(tx, top, tz);
+                if (below is 18 or 31 or 0) continue;
+                terrain.ChangeCell(tx, top + 1, tz, Terrain.ReplaceData(31, 4));
+                torches.Add($"{tx},{top + 1},{tz}:{terrain.Terrain.GetCellContents(tx, top + 1, tz)}");
+                break;
+            }
+        }
+
+        metrics["torches"] = torches;
+
+        foreach (var x in Seconds(2)) yield return x;
+        frameLog = [];
         const int step = 64;
         for (var dz = -2; dz <= 2; dz++)
         {
@@ -152,27 +192,101 @@ public class Lab : ModLoader
 
         Teleport(new Vector3(spawn.X, 120f, spawn.Z));
         foreach (var x in Seconds(6)) yield return x;
-        var info = GameManager.Project.FindSubsystem<SubsystemGameInfo>(true);
-        foreach (var (time, label) in new[] { (TimeOfDayMode.Day, "day"), (TimeOfDayMode.Night, "night") })
+        metrics["framesWhileExploring"] = Stats(frameLog);
+        frameLog = null;
+
+        // What was recorded around the spawn.
+        int known = 0, total = 0, shaded = 0, pits = 0, water = 0, glowing = 0;
+        for (var z = sz - 128; z < sz + 128; z += 2)
         {
-            info.WorldSettings.TimeOfDayMode = time;
-            foreach (var x in Seconds(3)) yield return x;
-            Shot("look_minimap_" + label);
-            foreach (var zoom in new[] { 0.5f, 0.2f })
+            for (var x = sx - 128; x < sx + 128; x += 2)
             {
-                var dialog = OpenLargeMap(new Vector2(spawn.X, spawn.Z));
-                var mapSettings = FieldOrNull(dialog, "_settings")!;
-                mapSettings.GetType().GetProperty("LargeMapBlocksPerPixel")!.SetValue(mapSettings, zoom);
-                foreach (var x in Seconds(2)) yield return x;
-                dialog.GetType().GetMethod("ResetToWorld")!.Invoke(dialog, [new System.Numerics.Vector2(spawn.X, spawn.Z)]);
-                foreach (var x in Seconds(5)) yield return x;
-                var size = Window.Size;
-                SettingsManager.ShowGuiInScreenshots = true;
-                SettingsManager.ShowLogoInScreenshots = false;
-                ScreenCaptureManager.Capture(size.X > 0 ? size.X : 1280, size.Y > 0 ? size.Y : 720, $"look_large_{zoom:0.0}_{label}.png");
-                yield return true;
-                CloseLargeMap();
-                foreach (var x in Seconds(1)) yield return x;
+                var tile = Store.GetOrLoad((int)MathF.Floor(x / 64f), (int)MathF.Floor(z / 64f));
+                if (!tile.TryGetTerrainPixel(x - (64 * (int)MathF.Floor(x / 64f)), z - (64 * (int)MathF.Floor(z / 64f)), out var pixel)) continue;
+                total++;
+                var relief = pixel.GetType().GetProperty("Relief")?.GetValue(pixel);
+                if (relief is null) continue;
+                var t = relief.GetType();
+                if (!(bool)t.GetProperty("IsKnown")!.GetValue(relief)!) continue;
+                known++;
+                if ((byte)t.GetProperty("Sun")!.GetValue(relief)! < 128) shaded++;
+                if ((byte)t.GetProperty("Sky")!.GetValue(relief)! < 200) pits++;
+                if ((byte)t.GetProperty("WaterDepth")!.GetValue(relief)! > 0) water++;
+                if ((byte)t.GetProperty("Glow")!.GetValue(relief)! > 0) glowing++;
+            }
+        }
+
+        metrics["relief"] = new { total, known, inShadow = shaded, lowSky = pits, water, glowing };
+
+        // What recording one chunk costs (sampling plus relief), over the 5 x 5 chunks around the spawn.
+        var recorder = Field<ExplorationRecorder>(Map, "_explorationRecorder");
+        var timer = Stopwatch.StartNew();
+        var recorded = 0;
+        for (var round = 0; round < 2; round++)
+        {
+            for (var cz = -2; cz <= 2; cz++)
+            {
+                for (var cx = -2; cx <= 2; cx++)
+                {
+                    if (recorder.RecordChunk(new TerrainChunkCoordinate((sx >> 4) + cx, (sz >> 4) + cz)) == ExplorationRecordResult.Recorded) recorded++;
+                }
+            }
+        }
+
+        metrics["recordChunkMs"] = recorded == 0 ? -1 : Math.Round(timer.Elapsed.TotalMilliseconds / recorded, 3);
+
+        // And what working out one chunk's sun, sky and glow costs (2.9.1+, on a worker thread in game).
+        if (FieldOrNull(Map, "_reliefBaker") is { } baker)
+        {
+            var bake = baker.GetType().GetMethod("Bake")!;
+            var pending = baker.GetType().GetProperty("PendingCount")!;
+            // The game's own bake runs on a worker; wait until it is idle (one baker, one caller).
+            foreach (var x in Until(() => (int)pending.GetValue(baker)! == 0, 60, "relief bake idle")) yield return x;
+            foreach (var x in Seconds(1)) yield return x;
+            timer.Restart();
+            var baked = 0;
+            for (var cz = -2; cz <= 2; cz++)
+            {
+                for (var cx = -2; cx <= 2; cx++)
+                {
+                    if ((bool)bake.Invoke(baker, [new TerrainChunkCoordinate((sx >> 4) + cx, (sz >> 4) + cz)])!) baked++;
+                }
+            }
+
+            metrics["bakeChunkMs"] = baked == 0 ? -1 : Math.Round(timer.Elapsed.TotalMilliseconds / baked, 3);
+            foreach (var x in Seconds(3)) yield return x;
+        }
+
+        var info = GameManager.Project.FindSubsystem<SubsystemGameInfo>(true);
+        var looks = lookProperty is null ? new object?[] { null } : new object?[] { "Flat", "Shaded" };
+        foreach (var lookName in looks)
+        {
+            var prefix = lookName is null ? "look" : "look_" + ((string)lookName).ToLowerInvariant();
+            if (lookName is not null) lookProperty!.SetValue(settings, Enum.Parse(lookProperty.PropertyType, (string)lookName));
+            foreach (var (time, label) in new[] { (TimeOfDayMode.Day, "day"), (TimeOfDayMode.Night, "night") })
+            {
+                info.WorldSettings.TimeOfDayMode = time;
+                foreach (var x in Seconds(3)) yield return x;
+                Shot($"{prefix}_minimap_{label}");
+                foreach (var zoom in new[] { 0.5f, 0.2f })
+                {
+                    var dialog = OpenLargeMap(new Vector2(spawn.X, spawn.Z));
+                    var mapSettings = FieldOrNull(dialog, "_settings")!;
+                    mapSettings.GetType().GetProperty("LargeMapBlocksPerPixel")!.SetValue(mapSettings, zoom);
+                    foreach (var x in Seconds(2)) yield return x;
+                    dialog.GetType().GetMethod("ResetToWorld")!.Invoke(dialog, [new System.Numerics.Vector2(spawn.X, spawn.Z)]);
+                    frameLog = [];
+                    foreach (var x in Seconds(10)) yield return x;
+                    metrics[$"{prefix}_large_{zoom:0.0}_{label}_frames"] = Stats(frameLog);
+                    frameLog = null;
+                    var size = Window.Size;
+                    SettingsManager.ShowGuiInScreenshots = true;
+                    SettingsManager.ShowLogoInScreenshots = false;
+                    ScreenCaptureManager.Capture(size.X > 0 ? size.X : 1280, size.Y > 0 ? size.Y : 720, $"{prefix}_large_{zoom:0.0}_{label}.png");
+                    yield return true;
+                    CloseLargeMap();
+                    foreach (var x in Seconds(1)) yield return x;
+                }
             }
         }
 

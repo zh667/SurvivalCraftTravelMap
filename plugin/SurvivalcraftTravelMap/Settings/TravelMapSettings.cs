@@ -70,6 +70,9 @@ public sealed class TravelMapSettings
 
     public HeightShadingStyle HeightShadingStyle { get; set; } = HeightShadingStyle.Standard;
 
+    /// <summary>Flat, light and shade (shadows, sky, water depth, night glow) or oblique 3D.</summary>
+    public global::SurvivalcraftTravelMap.Map.MapLook MapLook { get; set; } = global::SurvivalcraftTravelMap.Map.MapLook.Shaded;
+
     public bool AcceptTeleportInvitations { get; set; } = true;
 
     public bool ShowCreatureMarkers { get; set; } = true;
@@ -124,6 +127,7 @@ public sealed class TravelMapSettings
         ShowCoordinates = defaults.ShowCoordinates;
         UseDayNightTint = defaults.UseDayNightTint;
         HeightShadingStyle = defaults.HeightShadingStyle;
+        MapLook = defaults.MapLook;
         ShowCreatureMarkers = defaults.ShowCreatureMarkers;
         ShowBirdMarkers = defaults.ShowBirdMarkers;
         ShowFishMarkers = defaults.ShowFishMarkers;
@@ -167,6 +171,11 @@ public sealed class TravelMapSettings
         if (!Enum.IsDefined(HeightShadingStyle))
         {
             HeightShadingStyle = HeightShadingStyle.Standard;
+        }
+
+        if (!Enum.IsDefined(MapLook))
+        {
+            MapLook = global::SurvivalcraftTravelMap.Map.MapLook.Shaded;
         }
 
         if (!Enum.IsDefined(LargeMapDetail))

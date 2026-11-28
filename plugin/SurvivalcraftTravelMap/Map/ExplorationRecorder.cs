@@ -99,7 +99,8 @@ public sealed class ExplorationRecorder(
                 colors,
                 heightShades,
                 seasons,
-                relief);
+                relief,
+                reliefComplete: false);
         }
 
         return ExplorationRecordResult.Recorded;

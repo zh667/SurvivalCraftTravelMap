@@ -400,6 +400,13 @@ public sealed class SeasonalMapTests : IDisposable
 
         public bool IsColumnReady(int x, int z) => true;
 
+        public bool TryGetSurfaceColumn(int x, int z, out int height, out int emittedLight)
+        {
+            emittedLight = 0;
+            height = GetTopHeight(x, z);
+            return true;
+        }
+
         public int GetTopHeight(int x, int z) => Top.TryGetValue((x, z), out var top) ? top.Height : 64;
 
         public int GetContent(int x, int y, int z)

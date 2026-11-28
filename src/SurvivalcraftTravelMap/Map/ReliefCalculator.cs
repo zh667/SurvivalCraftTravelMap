@@ -19,8 +19,11 @@ public sealed class ReliefCalculator
     /// <summary>How far sky occlusion looks for higher ground (Diorama: 12).</summary>
     public const int SkyReach = 12;
 
-    /// <summary>How far a light source lights the ground around it, in blocks.</summary>
-    public const int GlowReach = 8;
+    /// <summary>How far a light source lights the ground around it, in blocks (a torch, 14, reaches 9).</summary>
+    public const int GlowReach = 10;
+
+    /// <summary>Glow lost per block of distance from the source.</summary>
+    private const double GlowFalloff = 1.5;
 
     /// <summary>The grid reaches this far before the chunk's origin on both axes.</summary>
     public const int Before = SkyReach;
@@ -99,6 +102,21 @@ public sealed class ReliefCalculator
     public delegate bool ColumnReader(int x, int z, out int height, out int emittedLight);
 
     /// <summary>
+    /// True when every column around the chunk was known when <see cref="Compute"/> ran. Otherwise
+    /// the unknown ones were taken at the height of the chunk's nearest edge column (no trees, no
+    /// hills), and the chunk should be worked out again once its neighbours are loaded.
+    /// </summary>
+    public bool Complete { get; private set; }
+
+    /// <summary>
+    /// Chunks the grid reaches into, relative to the chunk itself: one before it on each axis, three
+    /// past it (toward the sun).
+    /// </summary>
+    public const int ChunksBefore = 1;
+
+    public const int ChunksAfter = 3;
+
+    /// <summary>
     /// Sun, sky and glow for each of the chunk's 16 x 16 columns, row by row (z, then x), into
     /// <paramref name="sun"/>, <paramref name="sky"/> and <paramref name="glow"/>.
     /// </summary>
@@ -108,6 +126,28 @@ public sealed class ReliefCalculator
         if (sun.Length != size * size || sky.Length != size * size || glow.Length != size * size)
         {
             throw new ArgumentException("Each output must hold one value per chunk column.");
+        }
+
+        // Columns of chunks that aren't loaded yet are taken at the height of the nearest column of
+        // the chunk itself. Treating them as open ground (blocking nothing) drew chunk-sized squares
+        // in forests, depending on which neighbours happened to be loaded (seen in the game).
+        Complete = true;
+        for (var gz = 0; gz < GridSize; gz++)
+        {
+            for (var gx = 0; gx < GridSize; gx++)
+            {
+                var index = (gz * GridSize) + gx;
+                if (_heights[index] != Unknown)
+                {
+                    continue;
+                }
+
+                Complete = false;
+                var ix = Math.Clamp(gx, Before, Before + TerrainChunkCoordinate.Size - 1);
+                var iz = Math.Clamp(gz, Before, Before + TerrainChunkCoordinate.Size - 1);
+                _heights[index] = _heights[(iz * GridSize) + ix];
+                _emission[index] = 0;
+            }
         }
 
         _maximumHeight = int.MinValue;
@@ -220,8 +260,9 @@ public sealed class ReliefCalculator
     }
 
     /// <summary>
-    /// Light from the nearest strong source, falling one level per block the way the game's light
-    /// does, so a torch lights about a seven-block round patch.
+    /// Light from the nearest strong source, falling off with distance (in game, a fall of one
+    /// level per block lit whole clearings, and a square cut-off drew square patches), so a torch
+    /// lights a round patch about nine blocks across.
     /// </summary>
     private byte GlowAt(int gx, int gz, int height)
     {
@@ -236,7 +277,7 @@ public sealed class ReliefCalculator
             }
 
             var distance = Math.Sqrt((dx * dx) + (dz * dz)) + (Math.Abs(emitter.Height - height) * 0.5);
-            best = Math.Max(best, emitter.Light - (int)Math.Ceiling(distance));
+            best = Math.Max(best, emitter.Light - (int)Math.Ceiling(distance * GlowFalloff));
         }
 
         return (byte)Math.Clamp(best, 0, 15);

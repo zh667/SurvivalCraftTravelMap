@@ -32,11 +32,14 @@ public static class TileCodec
     private const int HeightShadePayloadLength = PaletteOnlyPayloadLength + MapTile.HeightShadeByteCount;
     private const int SeasonPayloadLength = HeightShadePayloadLength + MapTile.SeasonByteCount;
     private const int StaleShadePayloadLength = SeasonPayloadLength + StaleShadeMaskLength;
-    private const int CurrentPayloadLength = StaleShadePayloadLength + MapTile.ReliefByteCount;
+    private const int ProvisionalReliefMaskLength = sizeof(ushort);
+    private const int CurrentPayloadLength =
+        StaleShadePayloadLength + MapTile.ReliefByteCount + ProvisionalReliefMaskLength;
     private const int SeasonOffset =
         HeaderLength + MapTile.ExploredByteCount + MapTile.ColorByteCount + MapTile.HeightShadeByteCount;
     private const int StaleShadeMaskOffset = SeasonOffset + MapTile.SeasonByteCount;
     private const int ReliefOffset = StaleShadeMaskOffset + StaleShadeMaskLength;
+    private const int ProvisionalReliefMaskOffset = ReliefOffset + MapTile.ReliefByteCount;
     private static readonly byte[] Magic = Encoding.ASCII.GetBytes("SCTM");
 
     public static void Write(Stream destination, MapTile tile)
@@ -59,6 +62,9 @@ public static class TileCodec
             payload.AsSpan(StaleShadeMaskOffset, StaleShadeMaskLength),
             tile.StaleShadeChunks);
         tile.CopyReliefTo(payload.AsSpan(ReliefOffset, MapTile.ReliefByteCount));
+        BinaryPrimitives.WriteUInt16LittleEndian(
+            payload.AsSpan(ProvisionalReliefMaskOffset, ProvisionalReliefMaskLength),
+            tile.ProvisionalReliefChunks);
 
         var checksumOffset = CurrentPayloadLength - ChecksumLength;
         SHA256.HashData(payload.AsSpan(MagicLength, checksumOffset - MagicLength), payload.AsSpan(checksumOffset));
@@ -184,8 +190,11 @@ public static class TileCodec
         var relief = version >= CurrentVersion
             ? payload.AsSpan(ReliefOffset, MapTile.ReliefByteCount).ToArray()
             : new byte[MapTile.ReliefByteCount];
+        var provisionalRelief = version >= CurrentVersion
+            ? BinaryPrimitives.ReadUInt16LittleEndian(payload.AsSpan(ProvisionalReliefMaskOffset, ProvisionalReliefMaskLength))
+            : (ushort)0;
 
-        return new MapTile(tileX, tileZ, explored, colors, heightShades, seasons, staleShadeChunks, relief);
+        return new MapTile(tileX, tileZ, explored, colors, heightShades, seasons, staleShadeChunks, relief, provisionalRelief);
     }
 
     /// <summary>

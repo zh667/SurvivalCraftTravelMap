@@ -747,6 +747,14 @@ internal sealed class FakeTerrainMapSource(
 
     public bool IsCrossPlant(int content) => CrossPlantContents.Contains(content);
 
+    /// <summary>The relief's view of the terrain around a chunk: the same heights, without logging reads.</summary>
+    public bool TryGetSurfaceColumn(int x, int z, out int height, out int emittedLight)
+    {
+        emittedLight = 0;
+        height = _topHeights.GetValueOrDefault((x, z), topHeight);
+        return isReady;
+    }
+
     public bool TryGetEnvironmentColor(
         int content,
         int temperature,
@@ -791,4 +799,42 @@ internal sealed class CountingReadStream(Stream inner) : Stream
     public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
     public override void SetLength(long value) => throw new NotSupportedException();
     public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+}
+
+public sealed class ExplorationSchedulerRecordRequestTests
+{
+    [Fact]
+    public void A_requested_chunk_is_recorded_again_although_explored_until_it_is_recorded()
+    {
+        var scheduler = new TerrainChunkExplorationScheduler();
+        var chunk = new TerrainChunkCoordinate(0, 0);
+        scheduler.ObserveChunks(chunk, [chunk]);
+        scheduler.ReconcileCoverage(_ => true, 8);
+        Assert.Empty(scheduler.GetPendingAttempts(4));
+
+        scheduler.RequestRecord(chunk);
+        scheduler.ReconcileCoverage(_ => true, 8);
+        Assert.Equal([chunk], scheduler.GetPendingAttempts(4));
+
+        scheduler.MarkCompleted(chunk);
+        scheduler.ReconcileCoverage(_ => true, 8);
+        Assert.Empty(scheduler.GetPendingAttempts(4));
+    }
+
+    [Fact]
+    public void A_request_for_a_chunk_out_of_view_waits_until_it_comes_into_view()
+    {
+        var scheduler = new TerrainChunkExplorationScheduler();
+        var near = new TerrainChunkCoordinate(0, 0);
+        var far = new TerrainChunkCoordinate(5, 5);
+        scheduler.ObserveChunks(near, [near]);
+        scheduler.ReconcileCoverage(_ => true, 8);
+
+        scheduler.RequestRecord(far);
+        Assert.Empty(scheduler.GetPendingAttempts(4));
+
+        scheduler.ObserveChunks(far, [far]);
+        scheduler.ReconcileCoverage(_ => true, 8);
+        Assert.Equal([far], scheduler.GetPendingAttempts(4));
+    }
 }
