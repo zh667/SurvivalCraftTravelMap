@@ -44,6 +44,15 @@ public sealed class ExplorationRecorder(
                 coordinate.LocalZ,
                 TerrainChunkCoordinate.Size,
                 TerrainChunkCoordinate.Size)
+            // Areas recorded before 2.9.1 have no relief (heights, shadows) for the light-and-shade
+            // and oblique views; they are recorded once more when the player is near.
+            && _tileStore.IsRegionFullyReliefTracked(
+                coordinate.TileX,
+                coordinate.TileZ,
+                coordinate.LocalX,
+                coordinate.LocalZ,
+                TerrainChunkCoordinate.Size,
+                TerrainChunkCoordinate.Size)
             // Areas recorded before 2.9.0 show mirrored relief shading until recorded again with
             // the light from the screen's top-left.
             && _tileStore.IsChunkShadeCurrent(
@@ -66,7 +75,8 @@ public sealed class ExplorationRecorder(
         Span<Rgba32> colors = stackalloc Rgba32[TerrainChunkCoordinate.PixelCount];
         Span<byte> heightShades = stackalloc byte[TerrainChunkCoordinate.PixelCount];
         Span<byte> seasons = stackalloc byte[TerrainChunkCoordinate.PixelCount];
-        if (!_sampler.TrySampleChunk(chunk, colors, heightShades, seasons))
+        Span<MapRelief> relief = stackalloc MapRelief[TerrainChunkCoordinate.PixelCount];
+        if (!_sampler.TrySampleChunk(chunk, colors, heightShades, seasons, relief))
         {
             return ExplorationRecordResult.NotReady;
         }
@@ -88,7 +98,8 @@ public sealed class ExplorationRecorder(
                 TerrainChunkCoordinate.Size,
                 colors,
                 heightShades,
-                seasons);
+                seasons,
+                relief);
         }
 
         return ExplorationRecordResult.Recorded;

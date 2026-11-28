@@ -68,6 +68,16 @@ public interface ITerrainMapSource
         color = default;
         return false;
     }
+
+    /// <summary>
+    /// A column's surface height (as <see cref="TryGetSolidHeight"/>) and the light its top block
+    /// gives off (a torch, lava), for the relief; false when the column's chunk isn't loaded.
+    /// </summary>
+    bool TryGetSurfaceColumn(int x, int z, out int height, out int emittedLight)
+    {
+        emittedLight = 0;
+        return TryGetSolidHeight(x, z, out height);
+    }
 }
 
 public sealed class TerrainMapSampler
@@ -194,8 +204,30 @@ public sealed class TerrainMapSampler
                 observedFrozen,
                 FindFreezeLimit(x, z, freezeTestHeight));
         var sample = SampleSurface(x, z, topHeight, content);
-        return sample with { Season = season };
+        sample = sample with { Season = season };
+        if (seasonKind == MapSeasonKind.Water || IsWater(content))
+        {
+            // Under water the relief keeps the floor: its block and how deep it lies, for the
+            // clear-water look (shallows over sand turquoise, deep water blue).
+            var depth = 0;
+            var y = topHeight;
+            while (y > 0 && depth < MaximumWaterDepth && IsWaterOrIce(_terrain.GetContent(x, y, z)))
+            {
+                depth++;
+                y--;
+            }
+
+            sample = sample with { WaterDepth = (byte)depth, Content = _terrain.GetContent(x, y, z) };
+        }
+
+        return sample;
     }
+
+    private const int MaximumWaterDepth = 63;
+
+    private static bool IsWater(int content) => content is WaterContent or 226 or 229 or 232 or 233;
+
+    private static bool IsWaterOrIce(int content) => content == IceContent || IsWater(content);
 
     /// <summary>
     /// Water ices over when its place freezes unless it lies far out at sea. The game freezes a
@@ -267,7 +299,8 @@ public sealed class TerrainMapSampler
                 UnlistedBlockColor(content),
                 isCrossPlant ? Math.Max(0, topHeight - 1) : topHeight,
                 isCrossPlant,
-                0);
+                0,
+                content);
         }
 
         if (!pixel.NeedChangeWithEnvironment)
@@ -276,7 +309,8 @@ public sealed class TerrainMapSampler
                 pixel.Color,
                 isCrossPlant ? Math.Max(0, topHeight - 1) : topHeight,
                 isCrossPlant,
-                0);
+                0,
+                content);
         }
 
         var temperature = _terrain.GetSeasonalTemperature(x, z)
@@ -293,7 +327,8 @@ public sealed class TerrainMapSampler
             Multiply(environmentColor, pixel.Color),
             isCrossPlant ? Math.Max(0, topHeight - 1) : topHeight,
             isCrossPlant,
-            0);
+            0,
+            content);
     }
 
     public bool TrySample(int x, int z, out Rgba32 color)
@@ -338,6 +373,24 @@ public sealed class TerrainMapSampler
         Span<byte> heightShades,
         Span<byte> seasons)
     {
+        return TrySampleChunk(chunk, destination, heightShades, seasons, Span<MapRelief>.Empty);
+    }
+
+    /// <param name="relief">Receives one <see cref="MapRelief"/> per pixel, or empty to skip it.</param>
+    public bool TrySampleChunk(
+        TerrainChunkCoordinate chunk,
+        Span<Rgba32> destination,
+        Span<byte> heightShades,
+        Span<byte> seasons,
+        Span<MapRelief> relief)
+    {
+        if (!relief.IsEmpty && relief.Length != TerrainChunkCoordinate.PixelCount)
+        {
+            throw new ArgumentException(
+                $"Relief destination must be exactly {TerrainChunkCoordinate.PixelCount} values.",
+                nameof(relief));
+        }
+
         if (seasons.Length != TerrainChunkCoordinate.PixelCount)
         {
             throw new ArgumentException(
@@ -367,6 +420,8 @@ public sealed class TerrainMapSampler
         const int heightGridSize = TerrainChunkCoordinate.Size + 2;
         Span<int> heights = stackalloc int[heightGridSize * heightGridSize];
         Span<byte> crossPlants = stackalloc byte[TerrainChunkCoordinate.PixelCount];
+        Span<int> contents = stackalloc int[TerrainChunkCoordinate.PixelCount];
+        Span<byte> waterDepths = stackalloc byte[TerrainChunkCoordinate.PixelCount];
         for (var localZ = 0; localZ < TerrainChunkCoordinate.Size; localZ++)
         {
             for (var localX = 0; localX < TerrainChunkCoordinate.Size; localX++)
@@ -377,6 +432,8 @@ public sealed class TerrainMapSampler
                 seasons[index] = sample.Season;
                 heights[((localZ + 1) * heightGridSize) + localX + 1] = sample.SolidHeight;
                 crossPlants[index] = sample.IsCrossPlant ? (byte)1 : (byte)0;
+                contents[index] = sample.Content;
+                waterDepths[index] = sample.WaterDepth;
                 if (sample.Color.A == 0)
                 {
                     return false;
@@ -423,7 +480,61 @@ public sealed class TerrainMapSampler
             }
         }
 
+        if (!relief.IsEmpty)
+        {
+            SampleRelief(chunk, heights, heightGridSize, contents, waterDepths, relief);
+        }
+
         return true;
+    }
+
+    private readonly ReliefCalculator _reliefCalculator = new();
+
+    private void SampleRelief(
+        TerrainChunkCoordinate chunk,
+        ReadOnlySpan<int> heights,
+        int heightGridSize,
+        ReadOnlySpan<int> contents,
+        ReadOnlySpan<byte> waterDepths,
+        Span<MapRelief> relief)
+    {
+        Span<byte> sun = stackalloc byte[TerrainChunkCoordinate.PixelCount];
+        Span<byte> sky = stackalloc byte[TerrainChunkCoordinate.PixelCount];
+        Span<byte> glow = stackalloc byte[TerrainChunkCoordinate.PixelCount];
+        lock (_reliefCalculator)
+        {
+            _reliefCalculator.Fill(chunk, _terrain.TryGetSurfaceColumn);
+
+            // The chunk's own columns as just sampled, whatever the source says about them.
+            for (var localZ = 0; localZ < TerrainChunkCoordinate.Size; localZ++)
+            {
+                for (var localX = 0; localX < TerrainChunkCoordinate.Size; localX++)
+                {
+                    _reliefCalculator.SetHeight(
+                        ReliefCalculator.Before + localX,
+                        ReliefCalculator.Before + localZ,
+                        heights[((localZ + 1) * heightGridSize) + localX + 1]);
+                }
+            }
+
+            _reliefCalculator.Compute(sun, sky, glow);
+        }
+
+        for (var localZ = 0; localZ < TerrainChunkCoordinate.Size; localZ++)
+        {
+            for (var localX = 0; localX < TerrainChunkCoordinate.Size; localX++)
+            {
+                var index = (localZ * TerrainChunkCoordinate.Size) + localX;
+                var height = heights[((localZ + 1) * heightGridSize) + localX + 1];
+                relief[index] = new MapRelief(
+                    MapRelief.EncodeHeight(height),
+                    sun[index],
+                    sky[index],
+                    waterDepths[index],
+                    glow[index],
+                    (ushort)Math.Clamp(contents[index], 0, ushort.MaxValue));
+            }
+        }
     }
 
     private int? TryGetSolidHeight(int x, int z) =>
@@ -498,7 +609,9 @@ public sealed class TerrainMapSampler
         Rgba32 Color,
         int SolidHeight,
         bool IsCrossPlant,
-        byte Season);
+        byte Season,
+        int Content = 0,
+        byte WaterDepth = 0);
 
     private static class EnvironmentPalettes
     {

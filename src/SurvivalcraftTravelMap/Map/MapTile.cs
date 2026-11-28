@@ -5,7 +5,8 @@ public readonly record struct Rgba32(byte R, byte G, byte B, byte A);
 public readonly record struct MapTerrainPixel(
     Rgba32 Color,
     byte HeightShade,
-    MapSeasonSample Season = default);
+    MapSeasonSample Season = default,
+    MapRelief Relief = default);
 
 public sealed class MapTile
 {
@@ -15,6 +16,7 @@ public sealed class MapTile
     internal const int ColorByteCount = PixelCount * 4;
     internal const int HeightShadeByteCount = PixelCount;
     internal const int SeasonByteCount = PixelCount;
+    internal const int ReliefByteCount = PixelCount * MapRelief.ByteCount;
 
     /// <summary>Side of one terrain chunk in pixels; a tile holds 4 x 4 chunks.</summary>
     internal const int ChunkSize = 16;
@@ -24,6 +26,7 @@ public sealed class MapTile
     private readonly byte[] _colors;
     private readonly byte[] _heightShades;
     private readonly byte[] _seasons;
+    private readonly byte[] _relief;
     private readonly object _sync = new();
     private long _version;
 
@@ -72,8 +75,27 @@ public sealed class MapTile
         byte[] heightShades,
         byte[] seasons,
         ushort staleShadeChunks)
+        : this(tileX, tileZ, explored, colors, heightShades, seasons, staleShadeChunks, new byte[ReliefByteCount])
+    {
+    }
+
+    internal MapTile(
+        int tileX,
+        int tileZ,
+        byte[] explored,
+        byte[] colors,
+        byte[] heightShades,
+        byte[] seasons,
+        ushort staleShadeChunks,
+        byte[] relief)
     {
         ArgumentNullException.ThrowIfNull(explored);
+        ArgumentNullException.ThrowIfNull(relief);
+        if (relief.Length != ReliefByteCount)
+        {
+            throw new ArgumentException($"Relief data must be exactly {ReliefByteCount} bytes.", nameof(relief));
+        }
+
         ArgumentNullException.ThrowIfNull(seasons);
         if (seasons.Length != SeasonByteCount)
         {
@@ -108,6 +130,7 @@ public sealed class MapTile
         _heightShades = heightShades;
         _seasons = seasons;
         _staleShadeChunks = staleShadeChunks;
+        _relief = relief;
     }
 
     public int TileX { get; }
@@ -129,6 +152,7 @@ public sealed class MapTile
             SetPixelCore(pixelIndex, color);
             _heightShades[pixelIndex] = color.A == 0 ? (byte)0 : heightShade;
             _seasons[pixelIndex] = 0;
+            _relief.AsSpan(pixelIndex * MapRelief.ByteCount, MapRelief.ByteCount).Clear();
             _version++;
         }
     }
@@ -165,6 +189,20 @@ public sealed class MapTile
         ReadOnlySpan<Rgba32> colors,
         ReadOnlySpan<byte> heightShades,
         ReadOnlySpan<byte> seasons)
+    {
+        SetRegion(x, z, width, height, colors, heightShades, seasons, ReadOnlySpan<MapRelief>.Empty);
+    }
+
+    /// <param name="relief">One <see cref="MapRelief"/> per pixel, or empty for none (cave layers).</param>
+    public void SetRegion(
+        int x,
+        int z,
+        int width,
+        int height,
+        ReadOnlySpan<Rgba32> colors,
+        ReadOnlySpan<byte> heightShades,
+        ReadOnlySpan<byte> seasons,
+        ReadOnlySpan<MapRelief> relief)
     {
         if ((uint)x >= Size)
         {
@@ -220,6 +258,13 @@ public sealed class MapTile
                 nameof(seasons));
         }
 
+        if (!relief.IsEmpty && relief.Length != pixelCount)
+        {
+            throw new ArgumentException(
+                $"Region relief must contain exactly {pixelCount} values.",
+                nameof(relief));
+        }
+
         lock (_sync)
         {
             for (var localZ = 0; localZ < height; localZ++)
@@ -237,6 +282,15 @@ public sealed class MapTile
                     _seasons[pixelIndex] = color.A == 0 || seasons.IsEmpty
                         ? (byte)0
                         : seasons[sourceRowStart + localX];
+                    var reliefBytes = _relief.AsSpan(pixelIndex * MapRelief.ByteCount, MapRelief.ByteCount);
+                    if (color.A == 0 || relief.IsEmpty)
+                    {
+                        reliefBytes.Clear();
+                    }
+                    else
+                    {
+                        relief[sourceRowStart + localX].Write(reliefBytes);
+                    }
                 }
             }
 
@@ -264,6 +318,7 @@ public sealed class MapTile
                 _colors,
                 _heightShades,
                 _seasons,
+                _relief,
                 pixelIndex,
                 out pixel);
         }
@@ -372,6 +427,31 @@ public sealed class MapTile
         }
     }
 
+    /// <summary>True when every explored pixel of the region was recorded with relief (2.9.1+).</summary>
+    public bool IsRegionFullyReliefTracked(int x, int z, int width, int height)
+    {
+        ValidateRegion(x, z, width, height);
+
+        lock (_sync)
+        {
+            for (var localZ = 0; localZ < height; localZ++)
+            {
+                var rowStart = ((z + localZ) * Size) + x;
+                for (var localX = 0; localX < width; localX++)
+                {
+                    var pixelIndex = rowStart + localX;
+                    if (_relief[pixelIndex * MapRelief.ByteCount] == 0
+                        && TryGetPixelCore(_explored, _colors, pixelIndex, out _))
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return true;
+        }
+    }
+
     /// <summary>True when every explored pixel of the region was recorded with season data.</summary>
     public bool IsRegionFullySeasonTracked(int x, int z, int width, int height)
     {
@@ -431,7 +511,8 @@ public sealed class MapTile
                     (byte[])_explored.Clone(),
                     (byte[])_colors.Clone(),
                     (byte[])_heightShades.Clone(),
-                    (byte[])_seasons.Clone()));
+                    (byte[])_seasons.Clone(),
+                    (byte[])_relief.Clone()));
         }
     }
 
@@ -467,6 +548,14 @@ public sealed class MapTile
         }
     }
 
+    internal void CopyReliefTo(Span<byte> destination)
+    {
+        lock (_sync)
+        {
+            _relief.CopyTo(destination);
+        }
+    }
+
     internal MapTile CreateSnapshot()
     {
         lock (_sync)
@@ -478,7 +567,8 @@ public sealed class MapTile
                 (byte[])_colors.Clone(),
                 (byte[])_heightShades.Clone(),
                 (byte[])_seasons.Clone(),
-                _staleShadeChunks);
+                _staleShadeChunks,
+                (byte[])_relief.Clone());
         }
     }
 
@@ -514,6 +604,7 @@ public sealed class MapTile
         byte[] colors,
         byte[] heightShades,
         byte[] seasons,
+        byte[] relief,
         int pixelIndex,
         out MapTerrainPixel pixel)
     {
@@ -526,7 +617,8 @@ public sealed class MapTile
         pixel = new MapTerrainPixel(
             color,
             heightShades[pixelIndex],
-            MapSeasonCode.ToSample(seasons[pixelIndex]));
+            MapSeasonCode.ToSample(seasons[pixelIndex]),
+            MapRelief.Read(relief.AsSpan(pixelIndex * MapRelief.ByteCount, MapRelief.ByteCount)));
         return true;
     }
 
@@ -571,6 +663,7 @@ public sealed class MapTileSnapshot
     private readonly byte[] _colors;
     private readonly byte[] _heightShades;
     private readonly byte[] _seasons;
+    private readonly byte[] _relief;
     private readonly Lazy<RegionSums> _regionSums;
 
     internal MapTileSnapshot(
@@ -590,6 +683,18 @@ public sealed class MapTileSnapshot
         byte[] colors,
         byte[] heightShades,
         byte[] seasons)
+        : this(tileX, tileZ, explored, colors, heightShades, seasons, new byte[MapTile.ReliefByteCount])
+    {
+    }
+
+    internal MapTileSnapshot(
+        int tileX,
+        int tileZ,
+        byte[] explored,
+        byte[] colors,
+        byte[] heightShades,
+        byte[] seasons,
+        byte[] relief)
     {
         TileX = tileX;
         TileZ = tileZ;
@@ -597,6 +702,7 @@ public sealed class MapTileSnapshot
         _colors = colors;
         _heightShades = heightShades;
         _seasons = seasons;
+        _relief = relief;
         _regionSums = new Lazy<RegionSums>(CreateRegionSums, LazyThreadSafetyMode.ExecutionAndPublication);
     }
 
@@ -636,6 +742,7 @@ public sealed class MapTileSnapshot
             _colors,
             _heightShades,
             _seasons,
+            _relief,
             (z * MapTile.Size) + x,
             out pixel);
     }
@@ -709,8 +816,32 @@ public sealed class MapTileSnapshot
             shadeCount == 0
                 ? (byte)0
                 : Average(RegionSum(sums.HeightShade, x, z, endX, endZ), shadeCount),
-            sums.HasSeasons ? AverageSeason(sums, x, z, endX, endZ, exploredCount) : default);
+            sums.HasSeasons ? AverageSeason(sums, x, z, endX, endZ, exploredCount) : default,
+            sums.HasRelief ? AverageRelief(sums, x, z, endX, endZ) : default);
         return true;
+    }
+
+    /// <summary>
+    /// Region average of the relief (heights, light, water), over the pixels that have it. The
+    /// block is the one at the region's middle, for the side colour of the oblique view.
+    /// </summary>
+    private MapRelief AverageRelief(RegionSums sums, int x, int z, int endX, int endZ)
+    {
+        var count = RegionSum(sums.ReliefCount!, x, z, endX, endZ);
+        if (count == 0)
+        {
+            return default;
+        }
+
+        var middle = ((((z + endZ) / 2) * MapTile.Size) + ((x + endX) / 2)) * MapRelief.ByteCount;
+        var content = (ushort)(_relief[middle + 5] | (_relief[middle + 6] << 8));
+        return new MapRelief(
+            Average(RegionSum(sums.ReliefHeight!, x, z, endX, endZ), count),
+            Average(RegionSum(sums.ReliefSun!, x, z, endX, endZ), count),
+            Average(RegionSum(sums.ReliefSky!, x, z, endX, endZ), count),
+            Average(RegionSum(sums.ReliefWater!, x, z, endX, endZ), count),
+            Average(RegionSum(sums.ReliefGlow!, x, z, endX, endZ), count),
+            content);
     }
 
     private RegionSums CreateRegionSums()
@@ -733,6 +864,26 @@ public sealed class MapTileSnapshot
                 var heightShade = explored ? _heightShades[(z * MapTile.Size) + x] : (byte)0;
                 SetIntegralValue(sums.HeightShade, x, z, heightShade);
                 SetIntegralValue(sums.HeightShadeCount, x, z, heightShade == 0 ? 0 : 1);
+            }
+        }
+
+        if (HasAnyRelief())
+        {
+            sums.AllocateRelief();
+            for (var z = 0; z < MapTile.Size; z++)
+            {
+                for (var x = 0; x < MapTile.Size; x++)
+                {
+                    var index = (z * MapTile.Size) + x;
+                    var offset = index * MapRelief.ByteCount;
+                    var known = _relief[offset] != 0 && MapTile.TryGetPixelCore(_explored, _colors, index, out _);
+                    SetIntegralValue(sums.ReliefCount!, x, z, known ? 1 : 0);
+                    SetIntegralValue(sums.ReliefHeight!, x, z, known ? _relief[offset] : 0);
+                    SetIntegralValue(sums.ReliefSun!, x, z, known ? _relief[offset + 1] : 0);
+                    SetIntegralValue(sums.ReliefSky!, x, z, known ? _relief[offset + 2] : 0);
+                    SetIntegralValue(sums.ReliefWater!, x, z, known ? _relief[offset + 3] : 0);
+                    SetIntegralValue(sums.ReliefGlow!, x, z, known ? _relief[offset + 4] : 0);
+                }
             }
         }
 
@@ -766,6 +917,19 @@ public sealed class MapTileSnapshot
         }
 
         return sums;
+    }
+
+    private bool HasAnyRelief()
+    {
+        for (var offset = 0; offset < _relief.Length; offset += MapRelief.ByteCount)
+        {
+            if (_relief[offset] != 0)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private bool HasAnySeason()
@@ -858,6 +1022,26 @@ public sealed class MapTileSnapshot
         public int[]? WaterLimit { get; private set; }
 
         public bool HasSeasons => Land is not null;
+
+        // Relief integrals exist only for tiles recorded since 2.9.1.
+        public int[]? ReliefCount { get; private set; }
+        public int[]? ReliefHeight { get; private set; }
+        public int[]? ReliefSun { get; private set; }
+        public int[]? ReliefSky { get; private set; }
+        public int[]? ReliefWater { get; private set; }
+        public int[]? ReliefGlow { get; private set; }
+
+        public bool HasRelief => ReliefCount is not null;
+
+        public void AllocateRelief()
+        {
+            ReliefCount = new int[ElementCount];
+            ReliefHeight = new int[ElementCount];
+            ReliefSun = new int[ElementCount];
+            ReliefSky = new int[ElementCount];
+            ReliefWater = new int[ElementCount];
+            ReliefGlow = new int[ElementCount];
+        }
 
         public void AllocateSeasons()
         {

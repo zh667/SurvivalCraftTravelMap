@@ -1,0 +1,211 @@
+using SurvivalcraftTravelMap.Map;
+using SurvivalcraftTravelMap.Persistence;
+using Xunit;
+
+namespace SurvivalcraftTravelMap.Tests;
+
+public sealed class ReliefTests
+{
+    private const int Size = TerrainChunkCoordinate.Size;
+    private static readonly Rgba32 Grass = new(60, 120, 40, 255);
+
+    private static ReliefCalculator Flat(int height = 64)
+    {
+        var calculator = new ReliefCalculator();
+        for (var gz = 0; gz < ReliefCalculator.GridSize; gz++)
+        {
+            for (var gx = 0; gx < ReliefCalculator.GridSize; gx++)
+            {
+                calculator.SetColumn(gx, gz, height, 0);
+            }
+        }
+
+        return calculator;
+    }
+
+    private static (byte[] Sun, byte[] Sky, byte[] Glow) Compute(ReliefCalculator calculator)
+    {
+        var sun = new byte[Size * Size];
+        var sky = new byte[Size * Size];
+        var glow = new byte[Size * Size];
+        calculator.Compute(sun, sky, glow);
+        return (sun, sky, glow);
+    }
+
+    private static int G(int local) => ReliefCalculator.Before + local;
+
+    [Fact]
+    public void Flat_open_ground_is_fully_sunlit_and_sees_the_whole_sky()
+    {
+        var (sun, sky, glow) = Compute(Flat());
+
+        Assert.All(sun, value => Assert.Equal(byte.MaxValue, value));
+        Assert.All(sky, value => Assert.Equal(byte.MaxValue, value));
+        Assert.All(glow, value => Assert.Equal(0, value));
+    }
+
+    [Fact]
+    public void A_tower_toward_the_sun_shades_the_ground_behind_it_and_not_in_front()
+    {
+        // The sun stands toward +X / +Z: a 20-block tower at local (10, 10) shades (6, 6), not (13, 13).
+        var calculator = Flat();
+        calculator.SetColumn(G(10), G(10), 84, 0);
+
+        var (sun, _, _) = Compute(calculator);
+
+        Assert.True(sun[(6 * Size) + 6] < 128, $"behind the tower: {sun[(6 * Size) + 6]}");
+        Assert.Equal(byte.MaxValue, sun[(13 * Size) + 13]);
+    }
+
+    [Fact]
+    public void A_pit_sees_less_sky_than_open_ground()
+    {
+        var calculator = Flat();
+        for (var dz = -3; dz <= 3; dz++)
+        {
+            for (var dx = -3; dx <= 3; dx++)
+            {
+                if (dx != 0 || dz != 0)
+                {
+                    calculator.SetColumn(G(8 + dx), G(8 + dz), 74, 0);
+                }
+            }
+        }
+
+        var (_, sky, _) = Compute(calculator);
+
+        Assert.True(sky[(8 * Size) + 8] < 128, $"pit sky {sky[(8 * Size) + 8]}");
+        Assert.True(sky[(0 * Size) + 15] > 230, $"open corner sky {sky[(0 * Size) + 15]}");
+    }
+
+    [Fact]
+    public void A_torch_lights_the_ground_around_it_fading_with_distance()
+    {
+        var calculator = Flat();
+        calculator.SetColumn(G(12), G(12), 64, 14);
+
+        var (_, _, glow) = Compute(calculator);
+
+        Assert.Equal(14, glow[(12 * Size) + 12]);
+        Assert.True(glow[(12 * Size) + 9] is > 0 and < 14);
+        Assert.Equal(0, glow[(0 * Size) + 0]);
+    }
+
+    [Fact]
+    public void Columns_of_unloaded_chunks_block_nothing()
+    {
+        var calculator = Flat();
+        for (var gz = 0; gz < ReliefCalculator.GridSize; gz++)
+        {
+            for (var gx = G(Size); gx < ReliefCalculator.GridSize; gx++)
+            {
+                calculator.SetColumn(gx, gz, ReliefCalculator.Unknown, 0);
+            }
+        }
+
+        var (sun, _, _) = Compute(calculator);
+
+        Assert.All(sun, value => Assert.Equal(byte.MaxValue, value));
+    }
+
+    [Fact]
+    public void Codec_round_trips_relief_and_older_versions_have_none()
+    {
+        var tile = new MapTile(2, -3);
+        var relief = new MapRelief(MapRelief.EncodeHeight(71), 200, 150, 4, 9, 300);
+        tile.SetRegion(5, 6, 1, 1, [Grass], [TerrainHeightShading.Neutral], [0], [relief]);
+        using var stream = new MemoryStream();
+        TileCodec.Write(stream, tile);
+
+        stream.Position = 0;
+        Assert.True(TileCodec.Read(stream).TryGetTerrainPixel(5, 6, out var pixel));
+        Assert.Equal(relief, pixel.Relief);
+        Assert.Equal(71, pixel.Relief.Height);
+
+        var v5 = TileCodec.Read(LegacyTileFormat.Convert(stream.ToArray(), 5));
+        Assert.True(v5.TryGetTerrainPixel(5, 6, out var old));
+        Assert.False(old.Relief.IsKnown);
+        Assert.False(v5.IsRegionFullyReliefTracked(0, 0, Size, Size));
+    }
+
+    [Fact]
+    public void Zoomed_out_regions_average_the_relief_of_pixels_that_have_it()
+    {
+        var tile = new MapTile(0, 0);
+        tile.SetRegion(
+            0,
+            0,
+            2,
+            1,
+            [Grass, Grass],
+            [TerrainHeightShading.Neutral, TerrainHeightShading.Neutral],
+            [0, 0],
+            [new MapRelief(MapRelief.EncodeHeight(60), 0, 100, 0, 0, 2), new MapRelief(MapRelief.EncodeHeight(70), 254, 200, 0, 10, 2)]);
+
+        var snapshot = tile.CreateVersionedSnapshot().Snapshot;
+        Assert.True(snapshot.TryGetExploredTerrainRegion(0, 0, 2, 2, out var pixel));
+
+        Assert.Equal(65, pixel.Relief.Height);
+        Assert.Equal(127, pixel.Relief.Sun);
+        Assert.Equal(150, pixel.Relief.Sky);
+        Assert.Equal(5, pixel.Relief.Glow);
+    }
+
+    [Fact]
+    public void Water_records_its_depth_and_the_floor_beneath()
+    {
+        var source = new FakeTerrainMapSource(topHeight: 64, defaultContent: 18);
+        for (var z = 0; z < Size; z++)
+        {
+            for (var x = 0; x < Size; x++)
+            {
+                source.SetContent(x, 60, z, 7);
+                for (var y = 59; y > 0; y--)
+                {
+                    source.SetContent(x, y, z, 3);
+                }
+            }
+        }
+
+        var sampler = new TerrainMapSampler(source, TerrainMapSamplerTests.CreatePixelData());
+        var relief = new MapRelief[Size * Size];
+        Assert.True(sampler.TrySampleChunk(
+            new TerrainChunkCoordinate(0, 0),
+            new Rgba32[Size * Size],
+            new byte[Size * Size],
+            new byte[Size * Size],
+            relief));
+
+        Assert.All(relief, r =>
+        {
+            Assert.Equal(4, r.WaterDepth);
+            Assert.Equal(7, r.Content);
+            Assert.Equal(64, r.Height);
+        });
+    }
+
+    [Fact]
+    public void Recorder_records_relief_and_re_records_areas_saved_without_it()
+    {
+        using var directory = new TemporaryDirectory();
+        var store = new ExplorationTileStore(directory.Path);
+        var recorder = new ExplorationRecorder(
+            new TerrainMapSampler(new FakeTerrainMapSource(defaultContent: 1), TerrainMapSamplerTests.CreatePixelData()),
+            store);
+        var chunk = new TerrainChunkCoordinate(0, 0);
+
+        using (var lease = store.AcquireMutation(0, 0))
+        {
+            lease.Tile.SetRegion(0, 0, Size, Size, Enumerable.Repeat(Grass, Size * Size).ToArray(),
+                Enumerable.Repeat(TerrainHeightShading.Neutral, Size * Size).ToArray(),
+                Enumerable.Repeat(MapSeasonCode.Create(MapSeasonKind.Fixed, false, 0), Size * Size).ToArray());
+        }
+
+        Assert.False(recorder.IsChunkFullyExplored(chunk));
+        Assert.Equal(ExplorationRecordResult.Recorded, recorder.RecordChunk(chunk));
+        Assert.True(recorder.IsChunkFullyExplored(chunk));
+        Assert.True(store.GetOrLoad(0, 0).TryGetTerrainPixel(3, 3, out var pixel));
+        Assert.True(pixel.Relief.IsKnown);
+        Assert.Equal(1, pixel.Relief.Content);
+    }
+}

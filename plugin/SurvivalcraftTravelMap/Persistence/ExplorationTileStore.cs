@@ -390,6 +390,46 @@ public sealed class ExplorationTileStore
         return tile.IsRegionFullySeasonTracked(x, z, width, height);
     }
 
+    public bool IsRegionFullyReliefTracked(
+        int tileX,
+        int tileZ,
+        int x,
+        int z,
+        int width,
+        int height)
+    {
+        MapTile.ValidateRegion(x, z, width, height);
+        var key = new TileKey(tileX, tileZ);
+        MapTile tile;
+        lock (_sync)
+        {
+            if (!_knownTiles.Contains(key))
+            {
+                return false;
+            }
+
+            if (_cache.TryGetValue(key, out var cached))
+            {
+                Touch(cached);
+                tile = cached.Tile;
+            }
+            else
+            {
+                if (!MakeRoomForNewEntry())
+                {
+                    return false;
+                }
+
+                tile = Load(key);
+                var node = _lru.AddFirst(key);
+                _cache.Add(key, new CacheEntry(tile, node));
+                TrimCleanEntries();
+            }
+        }
+
+        return tile.IsRegionFullyReliefTracked(x, z, width, height);
+    }
+
     /// <summary>
     /// False while the chunk at local pixel (<paramref name="x"/>, <paramref name="z"/>) of a known
     /// tile still shows mirrored pre-2.9.0 height shades. Unknown tiles count as current (there is
@@ -638,9 +678,14 @@ public sealed class ExplorationTileStore
         var path = GetPath(key);
         if (!File.Exists(path))
         {
-            // Not rewritten since 2.9.0: fall back to the 2.8.x file, then to the pre-2.8 one.
-            // Both stay on disk untouched so a downgrade still finds the map it had.
-            path = GetSeasonFormatPath(key);
+            // Not rewritten since 2.9.1: fall back to the 2.9.0 file, then the 2.8.x one, then the
+            // pre-2.8 one. All stay on disk untouched so a downgrade still finds the map it had.
+            path = GetStaleShadeFormatPath(key);
+            if (!File.Exists(path))
+            {
+                path = GetSeasonFormatPath(key);
+            }
+
             if (!File.Exists(path))
             {
                 path = GetLegacyPath(key);
@@ -680,6 +725,10 @@ public sealed class ExplorationTileStore
             {
                 name = name[..^CurrentFormatSuffix.Length];
             }
+            else if (name.EndsWith(StaleShadeFormatSuffix, StringComparison.Ordinal))
+            {
+                name = name[..^StaleShadeFormatSuffix.Length];
+            }
             else if (name.EndsWith(SeasonFormatSuffix, StringComparison.Ordinal))
             {
                 name = name[..^SeasonFormatSuffix.Length];
@@ -700,18 +749,23 @@ public sealed class ExplorationTileStore
     }
 
     /// <summary>
-    /// Tiles are written as <c>x_z.v5.sctm</c> (codec version 5, 2.9.0: relief lit from the
-    /// screen's top-left plus the re-record mask). 2.8.x wrote <c>x_z.v4.sctm</c> and versions up
+    /// Tiles are written as <c>x_z.v6.sctm</c> (codec version 6, 2.9.1: per-pixel relief). 2.9.0
+    /// wrote <c>x_z.v5.sctm</c> (relief shades lit from the screen's top-left plus the re-record
+    /// mask), 2.8.x <c>x_z.v4.sctm</c> and versions up
     /// to 2.7.x <c>x_z.sctm</c>; each reads only its own name and would quarantine a codec
     /// version it does not know as corrupt, so a newer format never replaces an older file: an
     /// older build simply does not see the newer files (their name does not parse as tile
     /// coordinates there) and keeps the map it had.
     /// </summary>
-    private const string CurrentFormatSuffix = ".v5";
+    private const string CurrentFormatSuffix = ".v6";
+    private const string StaleShadeFormatSuffix = ".v5";
     private const string SeasonFormatSuffix = ".v4";
 
     private string GetPath(TileKey key) =>
         Path.Combine(_directory, $"{key.X}_{key.Z}{CurrentFormatSuffix}.sctm");
+
+    private string GetStaleShadeFormatPath(TileKey key) =>
+        Path.Combine(_directory, $"{key.X}_{key.Z}{StaleShadeFormatSuffix}.sctm");
 
     private string GetSeasonFormatPath(TileKey key) =>
         Path.Combine(_directory, $"{key.X}_{key.Z}{SeasonFormatSuffix}.sctm");

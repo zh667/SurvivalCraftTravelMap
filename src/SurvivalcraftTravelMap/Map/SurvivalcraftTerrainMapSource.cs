@@ -108,6 +108,26 @@ public sealed class SurvivalcraftTerrainMapSource(SubsystemTerrain terrain) : IT
         return true;
     }
 
+    public bool TryGetSurfaceColumn(int x, int z, out int height, out int emittedLight)
+    {
+        var chunk = _terrain.Terrain.GetChunkAtCell(x, z);
+        if (chunk is null || !IsSurfaceReadable(chunk.State))
+        {
+            height = 0;
+            emittedLight = 0;
+            return false;
+        }
+
+        var topHeight = _terrain.Terrain.GetTopHeight(x, z);
+        var value = _terrain.Terrain.GetCellValue(x, topHeight, z);
+        var content = Terrain.ExtractContents(value);
+        height = IsCrossPlant(content) ? Math.Max(0, topHeight - 1) : topHeight;
+        emittedLight = (uint)content < (uint)BlocksManager.Blocks.Length
+            ? BlocksManager.Blocks[content].GetEmittedLightAmount(value)
+            : 0;
+        return true;
+    }
+
     public bool TryGetEnvironmentColor(
         int content,
         int temperature,
