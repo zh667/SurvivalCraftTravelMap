@@ -44,6 +44,9 @@ internal sealed class LiveLightLayer
     /// </summary>
     internal const double CloseReadSeconds = 60;
 
+    /// <summary>How far from the least recently used end eviction looks for a tile without light.</summary>
+    private const int EvictionScan = 256;
+
     /// <param name="snapshot">The stored tile, or null where the map has none.</param>
     /// <param name="tileVersion">The stored tile's mutation stamp.</param>
     /// <param name="background">False leaves queued tiles for <see cref="BakeQueued"/> (tests).</param>
@@ -152,7 +155,16 @@ internal sealed class LiveLightLayer
         lock (_sync)
         {
             Sync();
-            var entry = GetOrCreate(tileX, tileZ);
+
+            // A poll covers every tile of a texture's domain — thousands, zoomed out — and must not
+            // take the layer's room from tiles that are drawn: one that was never read has no entry,
+            // and its version is the stored one with the sun's strength folded in (negative, so it
+            // never meets an entry's own stamps).
+            if (!_entries.TryGetValue((tileX, tileZ), out var entry))
+            {
+                return StoredVersion(stored);
+            }
+
             if (Failure is null
                 && entry.ClosedReadAt != 0
                 && System.Diagnostics.Stopwatch.GetElapsedTime(entry.ClosedReadAt).TotalSeconds < CloseReadSeconds
@@ -161,21 +173,32 @@ internal sealed class LiveLightLayer
                 Enqueue((tileX, tileZ));
             }
 
-            var contrast = entry.Sun is null ? _contrastBucket : -1;
+            // Drawn as recorded (at the sun's strength) until its own light is worked out: the same
+            // version whether or not it has an entry yet, so a first read repaints nothing.
+            if (entry.Sun is null)
+            {
+                return StoredVersion(stored);
+            }
+
             if (entry.Reported == 0
                 || entry.ObservedStored != stored
-                || entry.ObservedLayer != entry.Stamp
-                || entry.ObservedContrast != contrast)
+                || entry.ObservedLayer != entry.Stamp)
             {
                 entry.ObservedStored = stored;
                 entry.ObservedLayer = entry.Stamp;
-                entry.ObservedContrast = contrast;
                 entry.Reported = ++_reportCounter;
             }
 
             return entry.Reported;
         }
     }
+
+    /// <summary>
+    /// The version of a tile drawn with its recorded light: the stored version with the sun's
+    /// strength folded in, negative so it never meets the stamps of tiles with light of their own.
+    /// </summary>
+    private long StoredVersion(long stored) =>
+        -((Math.Max(stored, 0) * (ContrastBuckets + 2)) + _contrastBucket) - 2;
 
     /// <summary>The stored tile left the snapshot cache: let go of what was built on it.</summary>
     public void Forget(int tileX, int tileZ)
@@ -280,8 +303,22 @@ internal sealed class LiveLightLayer
         _entries.Add(key, entry);
         while (_entries.Count > _capacity && _lru.Last is { } last)
         {
-            _entries.Remove(last.Value);
-            _lru.RemoveLast();
+            // Make room from the least recently used tiles without worked-out light first: a far
+            // zoom reads more tiles than the layer keeps, and those must not push out the light of
+            // the tiles drawn closely, or it would be worked out again and again.
+            var victim = last;
+            for (var step = 0; step < EvictionScan && victim.Previous is { } previous && _entries[victim.Value].Sun is not null; step++)
+            {
+                victim = previous;
+            }
+
+            if (_entries[victim.Value].Sun is not null || victim == _lru.First)
+            {
+                victim = last;
+            }
+
+            _entries.Remove(victim.Value);
+            _lru.Remove(victim);
         }
 
         return entry;
@@ -423,6 +460,5 @@ internal sealed class LiveLightLayer
         public long ClosedReadAt;
         public long ObservedStored;
         public long ObservedLayer;
-        public int ObservedContrast;
     }
 }

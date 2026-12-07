@@ -285,6 +285,45 @@ public sealed class LiveSunTests
     }
 
     [Fact]
+    public void Polling_and_far_reads_of_many_tiles_keep_the_light_of_the_tiles_drawn_closely()
+    {
+        // Zoomed out to two blocks a texel the map polls some 3000 tiles, more than the layer
+        // keeps; the polls used to push the worked-out light out, so it was never drawn.
+        var previous = LiveSun.Current;
+        try
+        {
+            var stored = new MapTile(0, 0).CreateVersionedSnapshot().Snapshot;
+            var tile = Tile((x, z) => x == 32 && z == 20 ? Ground + 20 : Ground);
+            var snapshot = tile.CreateVersionedSnapshot().Snapshot;
+            var layer = new LiveLightLayer((x, z) => x == 0 && z == 0 ? snapshot : null, static (_, _) => 1L, capacity: 8, background: false);
+            LiveSun.Current = MapLight.ForTime(Midday, Midday, MidSummer, MidSummer);
+
+            Assert.False(layer.Resolve(0, 0, snapshot, queue: true).IsLit);
+            Assert.Equal(1, layer.BakeQueued());
+            var version = layer.GetTileVersion(0, 0);
+            Assert.True(layer.Resolve(0, 0, snapshot, queue: true).IsLit);
+
+            for (var x = 1; x < 3_000; x++)
+            {
+                layer.GetTileVersion(x, 7);
+            }
+
+            for (var x = 1; x < 20; x++)
+            {
+                layer.Resolve(x, 9, stored, queue: false);
+            }
+
+            Assert.True(layer.Resolve(0, 0, snapshot, queue: false).IsLit);
+            Assert.Equal(version, layer.GetTileVersion(0, 0));
+            Assert.Equal(0, layer.PendingCount);
+        }
+        finally
+        {
+            LiveSun.Current = previous;
+        }
+    }
+
+    [Fact]
     public void Tiles_only_seen_from_far_out_are_never_worked_out()
     {
         var previous = LiveSun.Current;

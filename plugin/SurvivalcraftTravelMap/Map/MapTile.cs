@@ -876,7 +876,7 @@ public sealed class MapTileSnapshot
     internal static byte ContrastSun(byte sun, float contrast) =>
         (byte)Math.Clamp((int)MathF.Round(255f - ((255 - sun) * contrast)), 0, 255);
 
-    private bool IsLit => _lightShade is not null || _contrast < 1f;
+    internal bool IsLit => _lightShade is not null || _contrast < 1f;
 
     public int TileX { get; }
 
