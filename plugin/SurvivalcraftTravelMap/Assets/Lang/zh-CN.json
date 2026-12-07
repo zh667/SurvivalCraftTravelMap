@@ -33,6 +33,7 @@
     "mapLookFlat": "平面",
     "mapLookShaded": "光影",
     "mapLookOblique": "立体",
+    "useTextureGrain": "放大时画出方块贴图颗粒",
     "acceptTeleportInvitations": "接受玩家传送邀请",
     "miniMapZoom": "小地图 方块/像素",
     "largeMapZoom": "大地图 方块/像素",

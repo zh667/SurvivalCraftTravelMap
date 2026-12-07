@@ -33,6 +33,7 @@
     "mapLookFlat": "Plano",
     "mapLookShaded": "Luz y sombra",
     "mapLookOblique": "3D",
+    "useTextureGrain": "Mostrar el grano de la textura al acercar",
     "acceptTeleportInvitations": "Aceptar invitaciones de teletransporte",
     "miniMapZoom": "Bloques/píxel del minimapa",
     "largeMapZoom": "Bloques/píxel del mapa grande",

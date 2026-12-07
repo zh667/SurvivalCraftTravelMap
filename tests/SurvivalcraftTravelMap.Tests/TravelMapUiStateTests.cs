@@ -624,6 +624,25 @@ public sealed class TravelMapSettingsStoreTests
         Assert.Equal("Standard", document.RootElement.GetProperty("HeightShadingStyle").GetString());
         Assert.True(document.RootElement.GetProperty("UseHeightShading").GetBoolean());
         Assert.Equal(160, document.RootElement.GetProperty("MiniMapSize").GetInt32());
+        Assert.False(document.RootElement.GetProperty("UseTextureGrain").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Texture_grain_choice_survives_a_save_and_a_reload()
+    {
+        using var directory = new UiTemporaryDirectory();
+        var store = new TravelMapSettingsStore(directory.Path);
+        var settings = (await store.LoadWithOutcomeAsync(TestContext.Current.CancellationToken)).Settings;
+        Assert.False(settings.UseTextureGrain);
+
+        settings.UseTextureGrain = true;
+        await store.SaveAsync(settings, TestContext.Current.CancellationToken);
+        var reloaded = await new TravelMapSettingsStore(directory.Path)
+            .LoadWithOutcomeAsync(TestContext.Current.CancellationToken);
+        Assert.True(reloaded.Settings.UseTextureGrain);
+
+        reloaded.Settings.ResetPresentationToDefaults();
+        Assert.False(reloaded.Settings.UseTextureGrain);
     }
 
     [Fact]

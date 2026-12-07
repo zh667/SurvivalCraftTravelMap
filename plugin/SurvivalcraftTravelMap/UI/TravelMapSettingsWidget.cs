@@ -162,6 +162,11 @@ public sealed class TravelMapSettingsWidget : CanvasWidget
             mapLookStack.Children.Add(button);
         }
 
+        settingsStack.Children.Add(CreateToggle(
+            TravelMapText.Get("useTextureGrain", "放大时画出方块贴图颗粒"),
+            () => settings.UseTextureGrain,
+            value => settings.UseTextureGrain = value));
+
         settingsStack.Children.Add(CreateSectionLabel(
             TravelMapText.Get("heightShading", "地形阴影")));
         var heightShadingStack = new StackPanelWidget

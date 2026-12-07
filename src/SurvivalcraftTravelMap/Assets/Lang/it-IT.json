@@ -33,6 +33,7 @@
     "mapLookFlat": "Piatto",
     "mapLookShaded": "Luci e ombre",
     "mapLookOblique": "3D",
+    "useTextureGrain": "Mostra la grana delle texture quando ingrandisci",
     "acceptTeleportInvitations": "Accetta inviti al teletrasporto del giocatore",
     "miniMapZoom": "Blocchi/pixel della minimappa",
     "largeMapZoom": "Blocchi mappa/pixel grandi",

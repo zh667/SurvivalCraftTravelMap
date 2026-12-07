@@ -33,6 +33,7 @@
     "mapLookFlat": "Düz",
     "mapLookShaded": "Işık ve gölge",
     "mapLookOblique": "3B",
+    "useTextureGrain": "Yakınlaştırınca blok doku dokusunu çiz",
     "acceptTeleportInvitations": "Oyuncu ışınlama davetlerini kabul et",
     "miniMapZoom": "Minimap blokları/piksel",
     "largeMapZoom": "Büyük harita blokları/piksel",

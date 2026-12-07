@@ -33,6 +33,7 @@
     "mapLookFlat": "Flat",
     "mapLookShaded": "Light & shade",
     "mapLookOblique": "3D",
+    "useTextureGrain": "Draw block texture grain when zoomed in",
     "acceptTeleportInvitations": "Accept player teleport invitations",
     "miniMapZoom": "Minimap blocks/pixel",
     "largeMapZoom": "Large map blocks/pixel",

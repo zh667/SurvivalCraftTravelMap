@@ -33,6 +33,7 @@
     "mapLookFlat": "Płaski",
     "mapLookShaded": "Światło i cień",
     "mapLookOblique": "3D",
+    "useTextureGrain": "Pokazuj ziarno tekstur bloków po przybliżeniu",
     "acceptTeleportInvitations": "Akceptuj zaproszenia do teleportacji przez gracza",
     "miniMapZoom": "Bloki minimap/piksel",
     "largeMapZoom": "Duże bloki mapy/piksel",

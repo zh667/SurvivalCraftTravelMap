@@ -8,6 +8,11 @@ using Xunit;
 
 namespace SurvivalcraftTravelMap.Tests;
 
+/// <summary>Runs alone: the grain tests set MapTopPatterns' statics, which every map picture reads.</summary>
+[CollectionDefinition("Map top patterns", DisableParallelization = true)]
+public sealed class MapTopPatternsCollection;
+
+[Collection("Map top patterns")]
 public sealed class MapDetailPainterTests
 {
     private const int Ground = 64;

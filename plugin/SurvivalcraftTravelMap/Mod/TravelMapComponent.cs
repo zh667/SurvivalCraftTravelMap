@@ -257,6 +257,12 @@ public sealed class TravelMapComponent : Component, IUpdateable
         }
 
         _dispatcher?.Pump();
+        if (_settings is not null)
+        {
+            // Static because the pictures that use it are shared; setting the same value is free.
+            MapTopPatterns.Strength = _settings.UseTextureGrain ? 1f : 0f;
+        }
+
         var hudState = TravelMapHudPolicy.Evaluate(GetHudSignals());
         ApplyHudState(hudState);
         UpdateHudPositions();

@@ -33,6 +33,7 @@
     "mapLookFlat": "Datar",
     "mapLookShaded": "Cahaya & bayangan",
     "mapLookOblique": "3D",
+    "useTextureGrain": "Tampilkan butiran tekstur blok saat diperbesar",
     "acceptTeleportInvitations": "Terima undangan teleportasi pemain",
     "miniMapZoom": "Blok peta mini/piksel",
     "largeMapZoom": "Blok/piksel peta besar",

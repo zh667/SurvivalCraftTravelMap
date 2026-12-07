@@ -33,6 +33,7 @@
     "mapLookFlat": "평면",
     "mapLookShaded": "빛과 그림자",
     "mapLookOblique": "입체",
+    "useTextureGrain": "확대 시 블록 텍스처 질감 표시",
     "acceptTeleportInvitations": "플레이어 텔레포트 초대 수락하기",
     "miniMapZoom": "미니맵 블록/픽셀",
     "largeMapZoom": "큰 맵 블록/픽셀",

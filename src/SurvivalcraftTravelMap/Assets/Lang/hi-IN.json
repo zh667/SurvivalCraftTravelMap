@@ -33,6 +33,7 @@
     "mapLookFlat": "समतल",
     "mapLookShaded": "प्रकाश-छाया",
     "mapLookOblique": "3D",
+    "useTextureGrain": "ज़ूम करने पर ब्लॉक बनावट के दाने दिखाएँ",
     "acceptTeleportInvitations": "खिलाड़ी टेलीपोर्ट निमंत्रण स्वीकार करें",
     "miniMapZoom": "मिनिमैप ब्लॉक/पिक्सेल",
     "largeMapZoom": "बड़े मानचित्र ब्लॉक/पिक्सेल",

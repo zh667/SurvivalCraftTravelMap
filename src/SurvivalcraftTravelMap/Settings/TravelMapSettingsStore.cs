@@ -521,6 +521,8 @@ public sealed class TravelMapSettingsStore
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? MapLook { get; set; }
 
+        public bool UseTextureGrain { get; set; }
+
         public bool AcceptTeleportInvitations { get; set; } = true;
 
         public bool ShowCreatureMarkers { get; set; } = true;
@@ -584,6 +586,7 @@ public sealed class TravelMapSettingsStore
                 UseDayNightTint = UseDayNightTint,
                 HeightShadingStyle = ParseHeightShadingStyle(HeightShadingStyle, UseHeightShading),
                 MapLook = ParseMapLook(MapLook),
+                UseTextureGrain = UseTextureGrain,
                 AcceptTeleportInvitations = AcceptTeleportInvitations,
                 ShowCreatureMarkers = ShowCreatureMarkers,
                 ShowBirdMarkers = ShowBirdMarkers,
@@ -618,6 +621,7 @@ public sealed class TravelMapSettingsStore
             UseDayNightTint = settings.UseDayNightTint,
             HeightShadingStyle = settings.HeightShadingStyle.ToString(),
             MapLook = settings.MapLook.ToString(),
+            UseTextureGrain = settings.UseTextureGrain,
             UseHeightShading = settings.HeightShadingStyle
                 != global::SurvivalcraftTravelMap.Settings.HeightShadingStyle.Off,
             AcceptTeleportInvitations = settings.AcceptTeleportInvitations,

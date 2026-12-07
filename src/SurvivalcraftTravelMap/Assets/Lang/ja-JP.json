@@ -33,6 +33,7 @@
     "mapLookFlat": "フラット",
     "mapLookShaded": "光と影",
     "mapLookOblique": "立体",
+    "useTextureGrain": "拡大時にブロックのテクスチャの粒を描く",
     "acceptTeleportInvitations": "プレイヤーのテレポート招待を受け入れる",
     "miniMapZoom": "ミニマップブロック/ピクセル数",
     "largeMapZoom": "大きなマップブロック/ピクセル",

@@ -73,6 +73,9 @@ public sealed class TravelMapSettings
     /// <summary>Flat, light and shade (shadows, sky, water depth, night glow) or oblique 3D.</summary>
     public global::SurvivalcraftTravelMap.Map.MapLook MapLook { get; set; } = global::SurvivalcraftTravelMap.Map.MapLook.Shaded;
 
+    /// <summary>Close up, draw each block's top with its texture's light and dark grain (off: one colour per top).</summary>
+    public bool UseTextureGrain { get; set; }
+
     public bool AcceptTeleportInvitations { get; set; } = true;
 
     public bool ShowCreatureMarkers { get; set; } = true;
@@ -128,6 +131,7 @@ public sealed class TravelMapSettings
         UseDayNightTint = defaults.UseDayNightTint;
         HeightShadingStyle = defaults.HeightShadingStyle;
         MapLook = defaults.MapLook;
+        UseTextureGrain = defaults.UseTextureGrain;
         ShowCreatureMarkers = defaults.ShowCreatureMarkers;
         ShowBirdMarkers = defaults.ShowBirdMarkers;
         ShowFishMarkers = defaults.ShowFishMarkers;

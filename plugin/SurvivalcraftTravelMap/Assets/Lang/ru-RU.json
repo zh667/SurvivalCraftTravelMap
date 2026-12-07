@@ -33,6 +33,7 @@
     "mapLookFlat": "Плоский",
     "mapLookShaded": "Свет и тень",
     "mapLookOblique": "3D",
+    "useTextureGrain": "Зернистость текстур блоков при приближении",
     "acceptTeleportInvitations": "Принимать приглашения телепортации",
     "miniMapZoom": "Блоков/пиксель мини-карты",
     "largeMapZoom": "Блоков/пиксель большой карты",
