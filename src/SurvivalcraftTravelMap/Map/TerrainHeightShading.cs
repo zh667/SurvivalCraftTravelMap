@@ -44,12 +44,24 @@ public static class TerrainHeightShading
         float lightY,
         float lightZ)
     {
-        var gradientX = (eastHeight - westHeight) * 0.5f;
-        var gradientZ = (southHeight - northHeight) * 0.5f;
+        var brightness = SlopeBrightness((eastHeight - westHeight) * 0.5f, (southHeight - northHeight) * 0.5f, lightX, lightY, lightZ);
+        return Encode(Math.Clamp(PitsAndPeaks(brightness, westHeight, northHeight, eastHeight, southHeight, centerHeight), 0.25f, 1.5f));
+    }
+
+    /// <summary>
+    /// The slope shade of ground rising <paramref name="gradientX"/> blocks per block toward +X and
+    /// <paramref name="gradientZ"/> toward +Z, for the light as in
+    /// <see cref="Calculate(int,int,int,int,int,float,float,float)"/>; for averaged heights over
+    /// areas bigger than a block, where a single block's pits and peaks no longer show.
+    /// </summary>
+    public static byte CalculateSlope(float gradientX, float gradientZ, float lightX, float lightY, float lightZ) =>
+        Encode(Math.Clamp(SlopeBrightness(gradientX, gradientZ, lightX, lightY, lightZ), 0.25f, 1.5f));
+
+    private static float SlopeBrightness(float gradientX, float gradientZ, float lightX, float lightY, float lightZ)
+    {
         var normalLength = MathF.Sqrt((gradientX * gradientX) + (gradientZ * gradientZ) + 4f);
         var light = MathF.Max(0f, ((-gradientX * lightX) + (2f * lightY) - (gradientZ * lightZ)) / normalLength);
-        var brightness = 0.52f + (0.48f * light / MathF.Max(lightY, 0.3f));
-        return Encode(Math.Clamp(PitsAndPeaks(brightness, westHeight, northHeight, eastHeight, southHeight, centerHeight), 0.25f, 1.5f));
+        return 0.52f + (0.48f * light / MathF.Max(lightY, 0.3f));
     }
 
     private static float PitsAndPeaks(

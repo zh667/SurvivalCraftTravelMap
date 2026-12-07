@@ -220,7 +220,14 @@ internal readonly record struct MapTileSamplePlan(
     int EndZ,
     long SampleCount);
 
+/// <summary>A source whose surface light follows the sun (<see cref="LiveLightLayer"/>) right now.</summary>
+internal interface ILiveLitMapSource
+{
+    bool IsLiveLit { get; }
+}
+
 public sealed class TileStoreMapPixelSource :
+    ILiveLitMapSource,
     IExploredMapTileIndexSource,
     IExploredMapLodSource,
     IBoundedExploredMapTileIndexSource,
@@ -268,6 +275,8 @@ public sealed class TileStoreMapPixelSource :
 
     /// <summary>The live sun's light over this map, or null (caves, tests).</summary>
     internal LiveLightLayer? LiveLight => _live;
+
+    bool ILiveLitMapSource.IsLiveLit => LiveLightActive;
 
     private bool LiveLightActive => _live is not null && LiveLightLayer.IsActive;
 

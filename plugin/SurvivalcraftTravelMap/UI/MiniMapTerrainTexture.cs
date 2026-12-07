@@ -35,6 +35,16 @@ internal sealed record MiniMapTerrainTextureOptions
     };
 
     /// <summary>
+    /// The mini map as drawn: <see cref="MiniMap"/> with its texels sized by the screen
+    /// (<see cref="MatchScreenPixels"/>), within about 4 MB.
+    /// </summary>
+    public static MiniMapTerrainTextureOptions MiniMapOnScreen { get; } = MiniMap with
+    {
+        MatchScreenPixels = true,
+        MaxTexelCount = 1_024 * 1_024,
+    };
+
+    /// <summary>
     /// Sizing for the full-screen large map. The buffer is deliberately much larger than the mini
     /// map's: at the default zoom the Standard tier lands on roughly one texel per screen pixel,
     /// which is the point of the exercise.
@@ -50,16 +60,21 @@ internal sealed record MiniMapTerrainTextureOptions
     /// </summary>
     public static MiniMapTerrainTextureOptions ForLargeMap(LargeMapDetail detail)
     {
-        var (maxTextureSize, detailTextureSize, refillBudget, refillSeconds, uploadInterval) = detail switch
+        // The texel budget is what each tier may hold (4 bytes a texel, kept twice on the CPU and
+        // once on the GPU): enough for texels no bigger than 1.41 screen pixels on a 1080p screen
+        // at the standard tier, a 1440p one at high; past it the texels grow instead.
+        var (maxTextureSize, detailTextureSize, refillBudget, refillSeconds, uploadInterval, texelCount) = detail switch
         {
-            LargeMapDetail.PowerSaver => (512, 1_024, 32_768, 0.003, 0.1),
-            LargeMapDetail.High => (2_048, 2_048, 98_304, 0.006, 0.25),
-            _ => (1_024, 2_048, 65_536, 0.005, 0.15),
+            LargeMapDetail.PowerSaver => (512, 1_024, 32_768, 0.003, 0.1, 1_200_000),
+            LargeMapDetail.High => (2_048, 2_048, 98_304, 0.006, 0.25, 9_000_000),
+            _ => (1_024, 2_048, 65_536, 0.005, 0.15, 5_200_000),
         };
 
         return new MiniMapTerrainTextureOptions
         {
             MaxTextureSize = maxTextureSize,
+            MatchScreenPixels = true,
+            MaxTexelCount = texelCount,
 
             // Zoomed in far enough, a block is drawn several texels across with its corners,
             // outlines and shadow edges (MapDetailPainter) — which takes a bigger buffer for the
@@ -67,10 +82,11 @@ internal sealed record MiniMapTerrainTextureOptions
             DetailTexelsPerBlock = MiniMapTerrainTextureModel.MaxDetailTexelsPerBlock,
             DetailMaxTextureSize = detailTextureSize,
 
-            // Pinch zoom crosses 0.5 on the way in: the detail comes in over 0.5..0.25 rather
-            // than all at once there (the user asked, 2026-12-07).
-            DetailFadeStartBlocksPerPixel = 0.5f,
-            DetailFullBlocksPerPixel = 0.25f,
+            // Pinch zoom crosses into the detail on the way in: it comes in from 2.5 to 5 screen
+            // pixels a block rather than all at once (the user asked, 2026-12-07). Measured on
+            // the screen, so it comes in at the same size whatever the interface scale.
+            DetailFadeStartBlocksPerPixel = 0.4f,
+            DetailFullBlocksPerPixel = 0.2f,
             RefillTexelBudgetPerFrame = refillBudget,
             ResetRefillTexelBudget = refillBudget * 2,
             RefillTimeBudgetSeconds = refillSeconds,
@@ -124,6 +140,26 @@ internal sealed record MiniMapTerrainTextureOptions
 
     public int RefillTexelBudgetPerFrame { get; init; } =
         MiniMapTerrainTextureModel.RefillTexelBudgetPerFrame;
+
+    /// <summary>
+    /// Sizes the buffer by the screen, as the reference map (Diorama) picks its tile levels: a
+    /// texel is never more than <see cref="MaxScreenPixelsPerTexel"/> screen pixels across (so the
+    /// map does not turn blocky at some zooms and sharp at others), and the buffer is a rectangle
+    /// of whole cells fitted to the viewport rather than a power-of-two square. The size then
+    /// depends only on the viewport, so zooming never resizes it; only the texel size steps.
+    /// <see cref="MaxTextureSize"/> and <see cref="DetailMaxTextureSize"/> no longer apply,
+    /// <see cref="MaxTexelCount"/> does, and the detail fade reads blocks per screen pixel.
+    /// </summary>
+    public bool MatchScreenPixels { get; init; }
+
+    /// <summary>With <see cref="MatchScreenPixels"/>: the largest a texel may show, in screen pixels.</summary>
+    public float MaxScreenPixelsPerTexel { get; init; } = 1.41f;
+
+    /// <summary>
+    /// With <see cref="MatchScreenPixels"/>: most texels the buffer may hold; a viewport that would
+    /// need more gets bigger texels instead.
+    /// </summary>
+    public int MaxTexelCount { get; init; } = 1_024 * 1_024;
 
     public int ResetRefillTexelBudget { get; init; } =
         MiniMapTerrainTextureModel.ResetRefillTexelBudget;
@@ -236,11 +272,15 @@ internal sealed class MiniMapTerrainTextureModel
     private CellDetail[] _scratchCellDetails = [];
     private int[] _cellRefillOrder = [];
     private float _cellOrderAspect = float.NaN;
+    private int _cellOrderCellsX;
+    // The buffer is _textureSize texels across (world X) and _textureHeight down (world Z).
     private int _textureSize;
+    private int _textureHeight;
     private int _cellTexels = CellTexels;
     // A texel is 2^shift blocks: 1/4 block at -2 up to a whole tile at 6.
     private int _texelShift;
     private int _pendingTextureSize;
+    private int _pendingTextureHeight;
     private int _pendingTexelShift;
     private double _pendingResolutionTime;
     private long _originX;
@@ -263,11 +303,22 @@ internal sealed class MiniMapTerrainTextureModel
     private MapSeason _fillSeason;
     private float _fillDetail = 1f;
 
+    // The sun far-out fills light slopes by (null: the recorded light), and the one painted with.
+    private MapLight? _fillLight;
+    private int _paintedLightKey = int.MinValue;
+
+    /// <summary>Texel shift past which the live light layer is not worked out (2 blocks a texel).</summary>
+    private const int LiveLightShiftReach = 1;
+    private float[] _fillHeights = [];
+    private MapTerrainPixel[] _fillPixels = [];
+    private bool[] _fillFound = [];
+
     // The look the painted cells were painted for, and the paint fills use.
     private MapLook _paintedLook = MapLook.Flat;
     private MapPaint _fillPaint = MapPaint.FlatDay(1f);
     private Rgba32[] _presentedPixels = [];
     private int _presentedTextureSize;
+    private int _presentedTextureHeight;
     private int _presentedTexelShift;
     private MapDetailPainter? _detailPainter;
     private int _patternVersion = MapTopPatterns.Version;
@@ -321,6 +372,19 @@ internal sealed class MiniMapTerrainTextureModel
     // correctly anchored, at its old sharpness — until the new one is finished and published.
     public int TextureSize => _presentedTextureSize;
 
+    /// <summary>Texels down (world Z); equal to <see cref="TextureSize"/> unless sized by the screen.</summary>
+    public int TextureHeight => _presentedTextureHeight;
+
+    /// <summary>
+    /// Screen pixels per map-surface unit (the widget's scale on screen), for
+    /// <see cref="MiniMapTerrainTextureOptions.MatchScreenPixels"/>. Set by the widget each frame.
+    /// </summary>
+    public float ScreenPixelsPerUnit { get; set; } = 1f;
+
+    /// <summary>Screen pixels one presented texel spans at this zoom.</summary>
+    public float ScreenPixelsPerTexel(float blocksPerPixel) =>
+        TexelSize(_presentedTexelShift) * MathF.Max(ScreenPixelsPerUnit, 1e-3f) / MathF.Max(blocksPerPixel, 1e-6f);
+
     /// <summary>Blocks per texel, at least 1; see <see cref="TexelsPerBlock"/> for texels smaller than a block.</summary>
     public int TexelBlocks => _presentedTexelShift >= 0 ? 1 << _presentedTexelShift : 1;
 
@@ -333,8 +397,13 @@ internal sealed class MiniMapTerrainTextureModel
 
     public long SpanBlocks => ToBlocks(_presentedTextureSize, _presentedTexelShift);
 
+    /// <summary>Blocks the presented buffer spans along world Z.</summary>
+    public long SpanBlocksZ => ToBlocks(_presentedTextureHeight, _presentedTexelShift);
+
     /// <summary>Span of the buffer being worked on, which is what the domain maths reasons about.</summary>
     private long WorkingSpanBlocks => ToBlocks(_textureSize, _texelShift);
+
+    private long WorkingSpanBlocksZ => ToBlocks(_textureHeight, _texelShift);
 
     private static long ToBlocks(long texels, int shift) => shift >= 0 ? texels << shift : texels >> -shift;
 
@@ -370,7 +439,9 @@ internal sealed class MiniMapTerrainTextureModel
 
     internal int CellTexelsPerSide => _cellTexels;
 
-    private int CellsPerSide => _textureSize / _cellTexels;
+    private int CellsX => _textureSize / _cellTexels;
+
+    private int CellsZ => _textureHeight / _cellTexels;
 
     private long CellBlocks => ToBlocks(_cellTexels, _texelShift);
 
@@ -445,6 +516,25 @@ internal sealed class MiniMapTerrainTextureModel
 
         _fillSeason = _season;
 
+        // Zoomed out past the live light's reach (see TravelMapRenderModel.LiveLightMaximumStride),
+        // slopes are lit by the sun of the moment from the texels' average heights (FillCell), and
+        // repainted when it moves a step. Closer in, the live light layer's tile versions do that.
+        var liveLight = LiveSun.Current;
+        _fillLight = Painter == MapShading.Paint
+            && liveLight.Live
+            && source is ILiveLitMapSource { IsLiveLit: true }
+                ? liveLight
+                : null;
+        var lightKey = _fillLight?.Key ?? int.MinValue;
+        if (lightKey != _paintedLightKey)
+        {
+            _paintedLightKey = lightKey;
+            if (_texelShift > LiveLightShiftReach)
+            {
+                MarkPaintedCellsForRepaint();
+            }
+        }
+
         // Switching between the flat and the oblique layout moves every texel: start over.
         var oblique = ObliqueSource();
         if (oblique != _oblique)
@@ -485,21 +575,38 @@ internal sealed class MiniMapTerrainTextureModel
             return false;
         }
 
-        var neededSpan = ViewportExtent(viewport)
-            * transform.BlocksPerPixel
-            * _options.DomainMarginFactor;
+        var (extentX, extentZ) = ViewportExtents(viewport);
+        var neededSpanX = extentX * transform.BlocksPerPixel * _options.DomainMarginFactor;
+        var neededSpanZ = extentZ * transform.BlocksPerPixel * _options.DomainMarginFactor;
         // Detail only where it is drawn — the light-and-shade look, from above or oblique — and no
-        // finer than the screen shows it: a block gets at most as many texels as it is pixels across.
-        // The detailed fill paints the terrain (MapDetailPainter), so layers painted otherwise (the
-        // night glow) never take it.
-        var detail = look is MapLook.Shaded or MapLook.Oblique && Painter == MapShading.Paint
-            ? Math.Min(_options.DetailTexelsPerBlock, (int)MathF.Floor(1f / transform.BlocksPerPixel))
-            : 1;
-        var (texelShift, textureSize) = ChooseResolution(neededSpan, detail);
+        // finer than the screen shows it. The detailed fill paints the terrain (MapDetailPainter),
+        // so layers painted otherwise (the night glow) never take it.
+        var detailed = look is MapLook.Shaded or MapLook.Oblique && Painter == MapShading.Paint;
+        int texelShift, textureSize, textureHeight;
+        float detailAmount;
+        if (_options.MatchScreenPixels)
+        {
+            // Measured on the screen: a block gets texels by how many screen pixels it spans.
+            var blocksPerScreenPixel = transform.BlocksPerPixel / MathF.Max(ScreenPixelsPerUnit, 1e-3f);
+            (texelShift, textureSize, textureHeight) = ChooseScreenResolution(
+                extentX * ScreenPixelsPerUnit,
+                extentZ * ScreenPixelsPerUnit,
+                blocksPerScreenPixel,
+                detailed ? _options.DetailTexelsPerBlock : 1);
+            detailAmount = texelShift < 0 ? DetailAmount(blocksPerScreenPixel) : _fillDetail;
+        }
+        else
+        {
+            var detail = detailed
+                ? Math.Min(_options.DetailTexelsPerBlock, (int)MathF.Floor(1f / transform.BlocksPerPixel))
+                : 1;
+            (texelShift, textureSize) = ChooseResolution(MathF.Max(neededSpanX, neededSpanZ), detail);
+            textureHeight = textureSize;
 
-        // How much of that detail shows: it comes in over the options' fade, in quarter steps
-        // (each step repaints in the background, keeping the picture on screen meanwhile).
-        var detailAmount = detail >= 2 ? DetailAmount(transform.BlocksPerPixel) : _fillDetail;
+            // How much of that detail shows: it comes in over the options' fade, in quarter steps
+            // (each step repaints in the background, keeping the picture on screen meanwhile).
+            detailAmount = detail >= 2 ? DetailAmount(transform.BlocksPerPixel) : _fillDetail;
+        }
         if (detailAmount != _fillDetail)
         {
             _fillDetail = detailAmount;
@@ -511,18 +618,23 @@ internal sealed class MiniMapTerrainTextureModel
         // viewport (zooming out). Refinements (zooming in) can wait for the gesture to settle,
         // which keeps a pinch from rebuilding the buffer at every texel size it sweeps through.
         var rebake = heightShadingStrength != _bakedShadingStrength;
-        var wantsResolution = textureSize != _textureSize || texelShift != _texelShift;
-        var settled = wantsResolution && HasResolutionSettled(textureSize, texelShift, time);
+        var wantsResolution = textureSize != _textureSize
+            || textureHeight != _textureHeight
+            || texelShift != _texelShift;
+        var settled = wantsResolution && HasResolutionSettled(textureSize, textureHeight, texelShift, time);
         if (!wantsResolution)
         {
             _pendingTextureSize = 0;
+            _pendingTextureHeight = 0;
             _pendingTexelShift = 0;
         }
 
         var reset = _textureSize <= 0
             || rebake
             || (wantsResolution
-                && (settled || DomainCapacity(_textureSize, _texelShift) < neededSpan));
+                && (settled
+                    || DomainCapacity(_textureSize, _texelShift) < neededSpanX
+                    || DomainCapacity(_textureHeight, _texelShift) < neededSpanZ));
         if (reset)
         {
             // Rebuilding means allocating and resampling a whole buffer — several milliseconds at
@@ -538,6 +650,7 @@ internal sealed class MiniMapTerrainTextureModel
                     source,
                     versionSource,
                     textureSize,
+                    textureHeight,
                     texelShift,
                     heightShadingStrength,
                     transform.Center,
@@ -552,6 +665,7 @@ internal sealed class MiniMapTerrainTextureModel
             // sharpens it in place.
             var carried = Reset(
                 textureSize,
+                textureHeight,
                 texelShift,
                 heightShadingStrength,
                 transform.Center,
@@ -653,6 +767,7 @@ internal sealed class MiniMapTerrainTextureModel
     {
         _presentedPixels = _pixels;
         _presentedTextureSize = _textureSize;
+        _presentedTextureHeight = _textureHeight;
         _presentedTexelShift = _texelShift;
         _presentedOriginX = _originX;
         _presentedOriginZ = _originZ;
@@ -672,6 +787,7 @@ internal sealed class MiniMapTerrainTextureModel
         IExploredMapPixelSource source,
         IExploredMapTileVersionSource? versionSource,
         int textureSize,
+        int textureHeight,
         int texelShift,
         float shadingStrength,
         Vector2 center,
@@ -681,7 +797,7 @@ internal sealed class MiniMapTerrainTextureModel
     {
         var task = FillScheduler(() =>
         {
-            Reset(textureSize, texelShift, shadingStrength, center, viewportAspect, carryOverContent);
+            Reset(textureSize, textureHeight, texelShift, shadingStrength, center, viewportAspect, carryOverContent);
             RefillDirtyCells(source, versionSource, texelBudget, BackgroundBatchSeconds);
         });
 
@@ -851,6 +967,22 @@ internal sealed class MiniMapTerrainTextureModel
         : MathF.Max(viewport.X, viewport.Y);
 
     /// <summary>
+    /// Per axis: the extent the domain must span along world X and Z, in viewport units.
+    /// A buffer sized by the screen fits each axis to its own viewport edge (the large map is
+    /// north-up, so screen X runs along world X); a square one spans the longer edge both ways.
+    /// </summary>
+    private (float X, float Z) ViewportExtents(Vector2 viewport)
+    {
+        if (!_options.MatchScreenPixels || _options.CoversRotatingViewport)
+        {
+            var extent = ViewportExtent(viewport);
+            return (extent, extent);
+        }
+
+        return (viewport.X, viewport.Y);
+    }
+
+    /// <summary>
     /// Blocks a buffer of this shape can be counted on to cover. Origins are aligned to whole
     /// cells, which costs up to half a cell per side, and the recenter guard consumes another half;
     /// only the remainder may be counted on. The margin follows the cell size, which shrinks as
@@ -864,16 +996,63 @@ internal sealed class MiniMapTerrainTextureModel
     /// Tracks how long the requested resolution has been the requested one, so a rebuild can wait
     /// out a gesture instead of firing on every texel size the gesture passes through.
     /// </summary>
-    private bool HasResolutionSettled(int textureSize, int texelShift, double time)
+    private bool HasResolutionSettled(int textureSize, int textureHeight, int texelShift, double time)
     {
-        if (textureSize != _pendingTextureSize || texelShift != _pendingTexelShift)
+        if (textureSize != _pendingTextureSize
+            || textureHeight != _pendingTextureHeight
+            || texelShift != _pendingTexelShift)
         {
             _pendingTextureSize = textureSize;
+            _pendingTextureHeight = textureHeight;
             _pendingTexelShift = texelShift;
             _pendingResolutionTime = time;
         }
 
         return time - _pendingResolutionTime >= _options.ResolutionSettleSeconds;
+    }
+
+    /// <summary>
+    /// <see cref="MiniMapTerrainTextureOptions.MatchScreenPixels"/>: the coarsest texel (a power of
+    /// two blocks, as ever) that still shows no bigger than the cap in screen pixels, so it lands
+    /// between half the cap and the cap; and a buffer of whole cells big enough to cover the
+    /// viewport (with its margin) at the smallest such texel — so its size depends on the viewport
+    /// alone and a zoom only ever changes the texel. Past the texel budget the cap grows.
+    /// </summary>
+    private (int TexelShift, int Width, int Height) ChooseScreenResolution(
+        float extentScreenPixelsX,
+        float extentScreenPixelsZ,
+        float blocksPerScreenPixel,
+        int detailTexelsPerBlock)
+    {
+        var margin = _options.DomainMarginFactor;
+        var cap = MathF.Max(_options.MaxScreenPixelsPerTexel, 0.5f);
+        int width;
+        int height;
+        while (true)
+        {
+            width = WholeCells(extentScreenPixelsX * margin * 2f / cap);
+            height = WholeCells(extentScreenPixelsZ * margin * 2f / cap);
+            if ((long)width * height <= _options.MaxTexelCount || cap > 256f)
+            {
+                break;
+            }
+
+            cap *= 1.06f;
+        }
+
+        var screenPixelsPerBlock = 1f / MathF.Max(blocksPerScreenPixel, 1e-6f);
+        var texelShift = -System.Numerics.BitOperations.Log2((uint)Math.Clamp(detailTexelsPerBlock, 1, MaxDetailTexelsPerBlock));
+        while (texelShift < MaxTexelShift && TexelSize(texelShift + 1) * screenPixelsPerBlock <= cap)
+        {
+            texelShift++;
+        }
+
+        return (texelShift, width, height);
+
+        // Cells are at most CellTexels across and every cell size divides it; two more cells
+        // cover the origin's alignment and the recenter guard (see DomainCapacity).
+        static int WholeCells(float texels) =>
+            Math.Max(MinTextureSize, (int)(MathF.Ceiling(MathF.Max(texels, 1f) / CellTexels) * CellTexels) + (2 * CellTexels));
     }
 
     private (int TexelShift, int TextureSize) ChooseResolution(float neededSpanBlocks, int detailTexelsPerBlock)
@@ -905,6 +1084,7 @@ internal sealed class MiniMapTerrainTextureModel
     /// <summary>Returns true when the previous buffer's content was carried into the new one.</summary>
     private bool Reset(
         int textureSize,
+        int textureHeight,
         int texelShift,
         float shadingStrength,
         Vector2 center,
@@ -913,20 +1093,23 @@ internal sealed class MiniMapTerrainTextureModel
     {
         var previousPixels = _pixels;
         var previousSize = _textureSize;
+        var previousHeight = _textureHeight;
         var previousTexelShift = _texelShift;
         var previousOriginX = _originX;
         var previousOriginZ = _originZ;
         var carryOver = carryOverContent
             && previousSize > 0
-            && previousPixels.Length == previousSize * previousSize;
+            && previousPixels.Length == previousSize * previousHeight;
 
         _textureSize = textureSize;
+        _textureHeight = textureHeight;
         _texelShift = texelShift;
         _cellTexels = ChooseCellTexels(texelShift);
         _bakedShadingStrength = shadingStrength;
         _pendingTextureSize = 0;
+        _pendingTextureHeight = 0;
         _pendingTexelShift = 0;
-        var pixelCount = textureSize * textureSize;
+        var pixelCount = textureSize * textureHeight;
         if (_pixels.Length != pixelCount)
         {
             // The scratch buffer is only wanted for scrolling and resampling, and zeroing a second
@@ -941,7 +1124,7 @@ internal sealed class MiniMapTerrainTextureModel
             (_pixels, _scratchPixels) = (_scratchPixels, _pixels);
         }
 
-        var cellCount = CellsPerSide * CellsPerSide;
+        var cellCount = CellsX * CellsZ;
         if (_cellVersions.Length != cellCount)
         {
             _cellVersions = new long[cellCount];
@@ -950,10 +1133,11 @@ internal sealed class MiniMapTerrainTextureModel
             _scratchCellDetails = new CellDetail[cellCount];
         }
 
-        if (_cellRefillOrder.Length != cellCount || viewportAspect != _cellOrderAspect)
+        if (_cellRefillOrder.Length != cellCount || viewportAspect != _cellOrderAspect || CellsX != _cellOrderCellsX)
         {
             _cellOrderAspect = viewportAspect;
-            _cellRefillOrder = CreateCenterOutOrder(CellsPerSide, viewportAspect);
+            _cellOrderCellsX = CellsX;
+            _cellRefillOrder = CreateCenterOutOrder(CellsX, CellsZ, viewportAspect);
         }
 
         Array.Fill(_cellVersions, UnfilledVersion);
@@ -965,6 +1149,7 @@ internal sealed class MiniMapTerrainTextureModel
             Resample(
                 previousPixels,
                 previousSize,
+                previousHeight,
                 previousTexelShift,
                 previousOriginX,
                 previousOriginZ);
@@ -988,6 +1173,7 @@ internal sealed class MiniMapTerrainTextureModel
     private void Resample(
         Rgba32[] source,
         int sourceSize,
+        int sourceHeight,
         int sourceTexelShift,
         long sourceOriginX,
         long sourceOriginZ)
@@ -1008,15 +1194,16 @@ internal sealed class MiniMapTerrainTextureModel
         // leaves most of the new buffer outside it. Walking just the overlap keeps the rebuild
         // frame proportional to what is actually copied rather than to the whole buffer.
         var sourceSpan = (long)sourceSize << sourceShift;
+        var sourceSpanZ = (long)sourceHeight << sourceShift;
         var unitsPerTexel = 1L << texelShift;
         var startX = ClampedTexelBound(-deltaX, unitsPerTexel, size);
         var endX = ClampedTexelBound(sourceSpan - deltaX, unitsPerTexel, size);
-        var startZ = ClampedTexelBound(-deltaZ, unitsPerTexel, size);
-        var endZ = ClampedTexelBound(sourceSpan - deltaZ, unitsPerTexel, size);
+        var startZ = ClampedTexelBound(-deltaZ, unitsPerTexel, _textureHeight);
+        var endZ = ClampedTexelBound(sourceSpanZ - deltaZ, unitsPerTexel, _textureHeight);
         for (var z = startZ; z < endZ; z++)
         {
             var sourceZ = (deltaZ + ((long)z << texelShift)) >> sourceShift;
-            if (sourceZ < 0 || sourceZ >= sourceSize)
+            if (sourceZ < 0 || sourceZ >= sourceHeight)
             {
                 continue;
             }
@@ -1033,7 +1220,11 @@ internal sealed class MiniMapTerrainTextureModel
             }
         }
 
-        MarkResampledCells(sourceOriginX, sourceOriginZ, ToBlocks(sourceSize, sourceTexelShift));
+        MarkResampledCells(
+            sourceOriginX,
+            sourceOriginZ,
+            ToBlocks(sourceSize, sourceTexelShift),
+            ToBlocks(sourceHeight, sourceTexelShift));
     }
 
     /// <summary>
@@ -1050,14 +1241,14 @@ internal sealed class MiniMapTerrainTextureModel
     /// Marks every cell the resample could have painted as provisional rather than empty: it has
     /// something to show, so the coarse prepass must skip it and go straight to refinement.
     /// </summary>
-    private void MarkResampledCells(long sourceOriginX, long sourceOriginZ, long sourceSpanBlocks)
+    private void MarkResampledCells(long sourceOriginX, long sourceOriginZ, long sourceSpanBlocks, long sourceSpanBlocksZ)
     {
-        var cells = CellsPerSide;
+        var cells = CellsX;
         var cellBlocks = CellBlocks;
-        for (var cellZ = 0; cellZ < cells; cellZ++)
+        for (var cellZ = 0; cellZ < CellsZ; cellZ++)
         {
             var startZ = _originZ + (cellZ * cellBlocks);
-            if (startZ + cellBlocks <= sourceOriginZ || startZ >= sourceOriginZ + sourceSpanBlocks)
+            if (startZ + cellBlocks <= sourceOriginZ || startZ >= sourceOriginZ + sourceSpanBlocksZ)
             {
                 continue;
             }
@@ -1079,9 +1270,8 @@ internal sealed class MiniMapTerrainTextureModel
     private (long X, long Z) AlignOrigin(Vector2 center)
     {
         var cellBlocks = CellBlocks;
-        var half = WorkingSpanBlocks / 2;
-        var x = (long)MathF.Floor(center.X) - half;
-        var z = (long)MathF.Floor(center.Y) - half;
+        var x = (long)MathF.Floor(center.X) - (WorkingSpanBlocks / 2);
+        var z = (long)MathF.Floor(center.Y) - (WorkingSpanBlocksZ / 2);
         return (RoundAlign(x, cellBlocks), RoundAlign(z, cellBlocks));
     }
 
@@ -1092,13 +1282,16 @@ internal sealed class MiniMapTerrainTextureModel
     {
         // A rotating viewport needs coverage for its circumscribed circle around the map center.
         // Recenter once that circle gets within half a cell of the domain's edge.
-        var neededHalf = ViewportExtent(transform.ViewportSize) * transform.BlocksPerPixel / 2f;
+        var (extentX, extentZ) = ViewportExtents(transform.ViewportSize);
+        var neededHalfX = extentX * transform.BlocksPerPixel / 2f;
+        var neededHalfZ = extentZ * transform.BlocksPerPixel / 2f;
         var guard = CellBlocks / 2.0;
-        var half = WorkingSpanBlocks / 2.0;
-        var domainCenterX = _originX + half;
-        var domainCenterZ = _originZ + half;
-        return Math.Abs(transform.Center.X - domainCenterX) + neededHalf > half - guard
-            || Math.Abs(transform.Center.Y - domainCenterZ) + neededHalf > half - guard;
+        var halfX = WorkingSpanBlocks / 2.0;
+        var halfZ = WorkingSpanBlocksZ / 2.0;
+        var domainCenterX = _originX + halfX;
+        var domainCenterZ = _originZ + halfZ;
+        return Math.Abs(transform.Center.X - domainCenterX) + neededHalfX > halfX - guard
+            || Math.Abs(transform.Center.Y - domainCenterZ) + neededHalfZ > halfZ - guard;
     }
 
     private void Scroll(Vector2 center)
@@ -1112,17 +1305,18 @@ internal sealed class MiniMapTerrainTextureModel
         }
 
         var size = _textureSize;
-        EnsureScratchPixels(size * size);
+        var height = _textureHeight;
+        EnsureScratchPixels(size * height);
         Array.Clear(_scratchPixels);
-        if (Math.Abs(deltaTexelsX) < size && Math.Abs(deltaTexelsZ) < size)
+        if (Math.Abs(deltaTexelsX) < size && Math.Abs(deltaTexelsZ) < height)
         {
             var copyWidth = size - (int)Math.Abs(deltaTexelsX);
             var sourceX = (int)Math.Max(0, deltaTexelsX);
             var destinationX = (int)Math.Max(0, -deltaTexelsX);
-            for (var z = 0; z < size; z++)
+            for (var z = 0; z < height; z++)
             {
                 var sourceZ = z + deltaTexelsZ;
-                if (sourceZ < 0 || sourceZ >= size)
+                if (sourceZ < 0 || sourceZ >= height)
                 {
                     continue;
                 }
@@ -1138,15 +1332,16 @@ internal sealed class MiniMapTerrainTextureModel
 
         (_pixels, _scratchPixels) = (_scratchPixels, _pixels);
 
-        var cells = CellsPerSide;
+        var cells = CellsX;
+        var cellsZ = CellsZ;
         var deltaCellsX = deltaTexelsX / _cellTexels;
         var deltaCellsZ = deltaTexelsZ / _cellTexels;
         Array.Fill(_scratchCellVersions, UnfilledVersion);
         Array.Fill(_scratchCellDetails, CellDetail.Empty);
-        for (var cellZ = 0; cellZ < cells; cellZ++)
+        for (var cellZ = 0; cellZ < cellsZ; cellZ++)
         {
             var sourceZ = cellZ + deltaCellsZ;
-            if (sourceZ < 0 || sourceZ >= cells)
+            if (sourceZ < 0 || sourceZ >= cellsZ)
             {
                 continue;
             }
@@ -1186,8 +1381,9 @@ internal sealed class MiniMapTerrainTextureModel
         // sweep millions of tiles per poll. Past the budget, stop polling entirely: at that zoom a
         // texel already averages a whole tile, so live edits are invisible anyway, and the next
         // scroll or zoom repaints from scratch.
-        var cells = CellsPerSide;
-        var scanTiles = (long)cells * cells * TilesPerCell;
+        var cells = CellsX;
+        var cellsZ = CellsZ;
+        var scanTiles = (long)cells * cellsZ * TilesPerCell;
         if (scanTiles > _options.MaxVersionScanTilesPerPoll)
         {
             return;
@@ -1200,7 +1396,7 @@ internal sealed class MiniMapTerrainTextureModel
         }
 
         _lastSeenMutationVersion = mutationVersion;
-        for (var cellZ = 0; cellZ < cells; cellZ++)
+        for (var cellZ = 0; cellZ < cellsZ; cellZ++)
         {
             for (var cellX = 0; cellX < cells; cellX++)
             {
@@ -1339,7 +1535,7 @@ internal sealed class MiniMapTerrainTextureModel
         int index,
         bool coarse)
     {
-        var cells = CellsPerSide;
+        var cells = CellsX;
         var cellX = index % cells;
         var cellZ = index / cells;
         var stamp = versionSource is null ? 0L : GetCellVersion(versionSource, cellX, cellZ);
@@ -1380,6 +1576,12 @@ internal sealed class MiniMapTerrainTextureModel
         var cellWorldX = _originX + ((long)startTexelX * texelBlocks);
         var cellWorldZ = _originZ + ((long)startTexelZ * texelBlocks);
         var worldInRange = IsWorldInRange(cellWorldX, cellWorldZ);
+        if (worldInRange && aggregate is not null && _fillLight is { } light && _texelShift > LiveLightShiftReach && !_oblique)
+        {
+            FillCellLitFromAverages(aggregate, light, paint, texelBlocks, cellWorldX, cellWorldZ, startTexelX, startTexelZ);
+            return;
+        }
+
         for (var z = 0; z < _cellTexels; z++)
         {
             var rowIndex = ((startTexelZ + z) * size) + startTexelX;
@@ -1410,6 +1612,96 @@ internal sealed class MiniMapTerrainTextureModel
                         SeasonalTerrainColor.Resolve(pixel.Color, pixel.Season, _fillSeason),
                         paint)
                     : default;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Paints a far-out cell under the live sun: each texel's slope shade is worked out from the
+    /// average heights of it and the texels around it, for the sun of the moment, instead of
+    /// averaging the slope shades recorded for the fixed sun (which would turn the slopes back to
+    /// the north-west as soon as the map was zoomed out). Shadows stay the recorded ones, faded
+    /// by the sun's strength: a texel this size averages them anyway. One read per texel and a
+    /// ring around the cell, so it costs a little more than an ordinary fill.
+    /// </summary>
+    private void FillCellLitFromAverages(
+        IExploredMapAggregateReadSession aggregate,
+        MapLight light,
+        in MapPaint paint,
+        int texelBlocks,
+        long cellWorldX,
+        long cellWorldZ,
+        int startTexelX,
+        int startTexelZ)
+    {
+        var n = _cellTexels;
+        var side = n + 2;
+        if (_fillHeights.Length < side * side)
+        {
+            _fillHeights = new float[side * side];
+            _fillPixels = new MapTerrainPixel[n * n];
+            _fillFound = new bool[n * n];
+        }
+
+        for (var z = 0; z < side; z++)
+        {
+            var worldZ = cellWorldZ + ((long)(z - 1) * texelBlocks);
+            for (var x = 0; x < side; x++)
+            {
+                var worldX = cellWorldX + ((long)(x - 1) * texelBlocks);
+                var inner = x >= 1 && x <= n && z >= 1 && z <= n;
+                var pixel = default(MapTerrainPixel);
+                var found = worldX >= int.MinValue && worldZ >= int.MinValue
+                    && worldX + texelBlocks <= int.MaxValue && worldZ + texelBlocks <= int.MaxValue
+                    && aggregate.TryGetExploredTerrainRegion((int)worldX, (int)worldZ, texelBlocks, texelBlocks, out pixel);
+                if (!found)
+                {
+                    pixel = default;
+                }
+
+                _fillHeights[(z * side) + x] = found && pixel.Relief.IsKnown ? pixel.Relief.Height : float.NaN;
+                if (inner)
+                {
+                    _fillPixels[((z - 1) * n) + (x - 1)] = pixel;
+                    _fillFound[((z - 1) * n) + (x - 1)] = found;
+                }
+            }
+        }
+
+        var (lightX, lightY, lightZ) = light.Vector;
+        var strength = Math.Clamp(light.Strength, 0f, 1f);
+        var size = _textureSize;
+        for (var z = 0; z < n; z++)
+        {
+            var rowIndex = ((startTexelZ + z) * size) + startTexelX;
+            for (var x = 0; x < n; x++)
+            {
+                var pixel = _fillPixels[(z * n) + x];
+                if (!_fillFound[(z * n) + x])
+                {
+                    _pixels[rowIndex + x] = default;
+                    continue;
+                }
+
+                var center = _fillHeights[((z + 1) * side) + x + 1];
+                if (!float.IsNaN(center))
+                {
+                    float At(int dx, int dz)
+                    {
+                        var h = _fillHeights[((z + 1 + dz) * side) + x + 1 + dx];
+                        return float.IsNaN(h) ? center : h;
+                    }
+
+                    var gradientX = (At(1, 0) - At(-1, 0)) / (2f * texelBlocks);
+                    var gradientZ = (At(0, 1) - At(0, -1)) / (2f * texelBlocks);
+                    var slope = TerrainHeightShading.CalculateSlope(gradientX, gradientZ, lightX, lightY, lightZ);
+                    pixel = pixel with { HeightShade = MapTileSnapshot.ContrastShade(slope, strength) };
+                }
+
+                _pixels[rowIndex + x] = Painter(
+                    pixel,
+                    SeasonalTerrainColor.Resolve(pixel.Color, pixel.Season, _fillSeason),
+                    paint);
             }
         }
     }
@@ -1766,16 +2058,18 @@ internal sealed class MiniMapTerrainTextureModel
         ? 1f
         : Math.Clamp(viewport.Y / viewport.X, 0.25f, 4f);
 
-    private static int[] CreateCenterOutOrder(int cellsPerSide, float viewportAspect)
+    private static int[] CreateCenterOutOrder(int cellsX, int cellsZ, float viewportAspect)
     {
-        var order = Enumerable.Range(0, cellsPerSide * cellsPerSide).ToArray();
-        var center = (cellsPerSide - 1) / 2f;
-        var zWeight = 1f / (viewportAspect * viewportAspect);
+        var order = Enumerable.Range(0, cellsX * cellsZ).ToArray();
+        var centerX = (cellsX - 1) / 2f;
+        var centerZ = (cellsZ - 1) / 2f;
+        // A buffer already fitted to the viewport's shape fills by distance alone.
+        var zWeight = cellsX == cellsZ ? 1f / (viewportAspect * viewportAspect) : 1f;
         return order
             .OrderBy(index =>
             {
-                var x = (index % cellsPerSide) - center;
-                var z = (index / cellsPerSide) - center;
+                var x = (index % cellsX) - centerX;
+                var z = (index / cellsX) - centerZ;
                 return (x * x) + (z * z * zWeight);
             })
             .ToArray();
@@ -1797,9 +2091,18 @@ internal static class MiniMapTerrainTextureQuad
         MapShapeGeometry geometry,
         long originX,
         long originZ,
-        long spanBlocks)
+        long spanBlocks) =>
+        BuildTriangles(transform, geometry, originX, originZ, spanBlocks, spanBlocks);
+
+    public static IReadOnlyList<Vertex> BuildTriangles(
+        MapTransform transform,
+        MapShapeGeometry geometry,
+        long originX,
+        long originZ,
+        long spanBlocks,
+        long spanBlocksZ)
     {
-        if (spanBlocks <= 0)
+        if (spanBlocks <= 0 || spanBlocksZ <= 0)
         {
             return [];
         }
@@ -1808,8 +2111,8 @@ internal static class MiniMapTerrainTextureQuad
         {
             transform.WorldToScreen(new Vector2(originX, originZ)),
             transform.WorldToScreen(new Vector2(originX + spanBlocks, originZ)),
-            transform.WorldToScreen(new Vector2(originX + spanBlocks, originZ + spanBlocks)),
-            transform.WorldToScreen(new Vector2(originX, originZ + spanBlocks)),
+            transform.WorldToScreen(new Vector2(originX + spanBlocks, originZ + spanBlocksZ)),
+            transform.WorldToScreen(new Vector2(originX, originZ + spanBlocksZ)),
         };
         var clipped = geometry.ClipPolygon(corners);
         if (clipped.Count < 3)
@@ -1818,12 +2121,12 @@ internal static class MiniMapTerrainTextureQuad
         }
 
         var vertices = new List<Vertex>((clipped.Count - 2) * 3);
-        var first = ToVertex(clipped[0], transform, originX, originZ, spanBlocks);
+        var first = ToVertex(clipped[0], transform, originX, originZ, spanBlocks, spanBlocksZ);
         for (var index = 1; index < clipped.Count - 1; index++)
         {
             vertices.Add(first);
-            vertices.Add(ToVertex(clipped[index], transform, originX, originZ, spanBlocks));
-            vertices.Add(ToVertex(clipped[index + 1], transform, originX, originZ, spanBlocks));
+            vertices.Add(ToVertex(clipped[index], transform, originX, originZ, spanBlocks, spanBlocksZ));
+            vertices.Add(ToVertex(clipped[index + 1], transform, originX, originZ, spanBlocks, spanBlocksZ));
         }
 
         return vertices;
@@ -1834,13 +2137,14 @@ internal static class MiniMapTerrainTextureQuad
         MapTransform transform,
         long originX,
         long originZ,
-        long spanBlocks)
+        long spanBlocks,
+        long spanBlocksZ)
     {
         var world = transform.ScreenToWorld(screen);
         return new Vertex(
             screen,
             new Vector2(
                 (world.X - originX) / spanBlocks,
-                (world.Y - originZ) / spanBlocks));
+                (world.Y - originZ) / spanBlocksZ));
     }
 }

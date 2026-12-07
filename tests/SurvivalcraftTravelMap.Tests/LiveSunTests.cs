@@ -187,6 +187,104 @@ public sealed class LiveSunTests
     }
 
     [Fact]
+    public void Zoomed_far_out_slopes_are_lit_by_the_sun_of_the_moment()
+    {
+        // Past two blocks a texel the light layer is not worked out; the slopes used to fall back
+        // to the recorded north-west light there, so zooming out turned them around.
+        var previous = LiveSun.Current;
+        try
+        {
+            // Ground rising toward +X faces -X, where the sun rises.
+            var tile = Tile((x, _) => Ground + (x / 2));
+            var source = new TileStoreMapPixelSource(new SingleTile(tile), liveLight: true, liveLightInBackground: false);
+            int Brightness(MapLight light)
+            {
+                LiveSun.Current = light;
+                var model = new MiniMapTerrainTextureModel(MiniMapTerrainTextureOptions.ForLargeMap(LargeMapDetail.Standard))
+                {
+                    LookSource = static () => MapLook.Shaded,
+                    RefillTimestampProvider = static () => 0L,
+                    FillScheduler = static work =>
+                    {
+                        work();
+                        return Task.CompletedTask;
+                    },
+                };
+                var transform = new MapTransform(new System.Numerics.Vector2(32f, 32f), 8f, new System.Numerics.Vector2(200f, 120f));
+                for (var frame = 0; frame < 200 && (frame < 2 || model.DirtyCellCount > 0); frame++)
+                {
+                    model.Update(source, transform, 1f, frame);
+                }
+
+                Assert.Equal(8, model.TexelBlocks);
+                var texelX = (int)((24 - model.OriginX) / 8);
+                var texelZ = (int)((24 - model.OriginZ) / 8);
+                var color = model.Pixels[(texelZ * model.TextureSize) + texelX];
+                Assert.Equal(byte.MaxValue, color.A);
+                return color.R + color.G + color.B;
+            }
+
+            var morning = Brightness(MapLight.ForTime(0.3f, Midday, MidSummer, MidSummer));
+            var evening = Brightness(MapLight.ForTime(0.7f, Midday, MidSummer, MidSummer));
+            Assert.True(morning > evening + 20, $"morning {morning}, evening {evening}");
+        }
+        finally
+        {
+            LiveSun.Current = previous;
+        }
+    }
+
+    [Theory]
+    [InlineData(1.6f, 2)]
+    [InlineData(8f, 8)]
+    public void The_large_map_shows_the_sun_of_the_moment_at_every_zoom(float blocksPerPixel, int texelBlocks)
+    {
+        // Through the wrapper the game hands the maps (surface or caves), as in the game.
+        var previous = LiveSun.Current;
+        try
+        {
+            var tile = Tile((x, _) => Ground + (x / 2));
+            var surface = new TileStoreMapPixelSource(new SingleTile(tile), liveLight: true, liveLightInBackground: false);
+            var source = new MapViewPixelSource(surface, static () => MapViewMode.Surface, () => surface);
+            int Brightness(MapLight light)
+            {
+                LiveSun.Current = light;
+                var model = new MiniMapTerrainTextureModel(MiniMapTerrainTextureOptions.ForLargeMap(LargeMapDetail.Standard))
+                {
+                    LookSource = static () => MapLook.Shaded,
+                    RefillTimestampProvider = static () => 0L,
+                    FillScheduler = static work =>
+                    {
+                        work();
+                        return Task.CompletedTask;
+                    },
+                };
+                var transform = new MapTransform(new System.Numerics.Vector2(32f, 32f), blocksPerPixel, new System.Numerics.Vector2(200f, 120f));
+                for (var frame = 0; frame < 200 && (frame < 4 || model.DirtyCellCount > 0 || surface.LiveLight!.PendingCount > 0); frame++)
+                {
+                    model.Update(source, transform, 1f, frame);
+                    surface.LiveLight!.BakeQueued();
+                }
+
+                Assert.Equal(texelBlocks, model.TexelBlocks);
+                var texelX = (int)((24 - model.OriginX) / texelBlocks);
+                var texelZ = (int)((24 - model.OriginZ) / texelBlocks);
+                var color = model.Pixels[(texelZ * model.TextureSize) + texelX];
+                Assert.Equal(byte.MaxValue, color.A);
+                return color.R + color.G + color.B;
+            }
+
+            var morning = Brightness(MapLight.ForTime(0.3f, Midday, MidSummer, MidSummer));
+            var evening = Brightness(MapLight.ForTime(0.7f, Midday, MidSummer, MidSummer));
+            Assert.True(morning > evening + 20, $"morning {morning}, evening {evening}");
+        }
+        finally
+        {
+            LiveSun.Current = previous;
+        }
+    }
+
+    [Fact]
     public void Tiles_only_seen_from_far_out_are_never_worked_out()
     {
         var previous = LiveSun.Current;

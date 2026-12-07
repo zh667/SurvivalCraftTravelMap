@@ -119,14 +119,15 @@ public sealed class MapDetailPainterTests
     }
 
     [Fact]
-    public void The_large_map_fades_detail_in_over_half_to_a_quarter_block_a_pixel_in_quarter_steps()
+    public void The_large_map_fades_detail_in_from_2_5_to_5_screen_pixels_a_block_in_quarter_steps()
     {
+        // Read in blocks per screen pixel, so the detail comes in at the same size on any interface scale.
         var large = new MiniMapTerrainTextureModel(MiniMapTerrainTextureOptions.ForLargeMap(LargeMapDetail.Standard));
-        Assert.Equal(0f, large.DetailAmount(0.5f));
-        Assert.Equal(0.5f, large.DetailAmount(0.375f));
-        Assert.Equal(0.25f, large.DetailAmount(0.45f));
-        Assert.Equal(1f, large.DetailAmount(0.25f));
+        Assert.Equal(0f, large.DetailAmount(0.4f));
+        Assert.Equal(0.5f, large.DetailAmount(0.3f));
+        Assert.Equal(0.25f, large.DetailAmount(0.36f));
         Assert.Equal(1f, large.DetailAmount(0.2f));
+        Assert.Equal(1f, large.DetailAmount(0.15f));
 
         // The mini map's closest zoom is 0.5: its detail stays whole there.
         Assert.Equal(1f, new MiniMapTerrainTextureModel(MiniMapTerrainTextureOptions.MiniMap).DetailAmount(0.5f));

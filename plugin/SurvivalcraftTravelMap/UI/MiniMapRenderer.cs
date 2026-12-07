@@ -301,7 +301,7 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
     private MapShapeGeometry? _shapeGeometry;
     private MiniMapTerrainTextureModel? _terrainTextureModel;
     private MiniMapTerrainTextureOptions _terrainTextureOptions =
-        MiniMapTerrainTextureOptions.MiniMap;
+        MiniMapTerrainTextureOptions.MiniMapOnScreen;
     private Texture2D? _terrainTexture;
     private Texture2D? _glowTexture;
     private MiniMapTerrainTextureModel? _glowTextureModel;
@@ -747,21 +747,23 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
             LookSource = () => _settings.MapLook,
             ObliqueSource = () => Transform.ObliqueSlope != 0f,
         };
+        _terrainTextureModel.ScreenPixelsPerUnit = ScreenPixelsPerUnit();
         var uploadRequired = _terrainTextureModel.Update(
             _pixelSource,
             Transform,
             _settings.HeightShadingStyle.ToStrength(),
             Time.FrameStartTime);
         var textureSize = _terrainTextureModel.TextureSize;
-        if (textureSize <= 0)
+        var textureHeight = _terrainTextureModel.TextureHeight;
+        if (textureSize <= 0 || textureHeight <= 0)
         {
             return false;
         }
 
-        if (_terrainTexture is null || _terrainTexture.Width != textureSize)
+        if (_terrainTexture is null || _terrainTexture.Width != textureSize || _terrainTexture.Height != textureHeight)
         {
             _terrainTexture?.Dispose();
-            _terrainTexture = new Texture2D(textureSize, textureSize, 1, ColorFormat.Rgba8888);
+            _terrainTexture = new Texture2D(textureSize, textureHeight, 1, ColorFormat.Rgba8888);
             _ownsGraphicsResources = true;
             if (_deviceResetHandler is null)
             {
@@ -799,7 +801,8 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
             geometry,
             _terrainTextureModel.OriginX,
             _terrainTextureModel.OriginZ,
-            _terrainTextureModel.SpanBlocks);
+            _terrainTextureModel.SpanBlocks,
+            _terrainTextureModel.SpanBlocksZ);
         if (triangles.Count >= 3)
         {
             var terrainBatch = dc.PrimitivesRenderer2D.TexturedBatch(
@@ -808,7 +811,11 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
                 0,
                 DepthStencilState.None,
                 blendState: BlendState.AlphaBlend,
-                samplerState: SamplerState.PointClamp);
+                samplerState: TerrainSampling(
+                    _terrainTextureModel.ScreenPixelsPerTexel(Transform.BlocksPerPixel),
+                    Transform.RotationRadians) == TerrainSampler.Crisp
+                    ? SamplerState.PointClamp
+                    : SamplerState.LinearClamp);
             var triangleStart = terrainBatch.TriangleVertices.Count;
             var brightness = Math.Clamp(
                 _settings.UseDayNightTint ? _brightness() : 1f,
@@ -863,6 +870,8 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
         // (isolated sun run, 2026-12-07).
         _glowTextureModel ??= new MiniMapTerrainTextureModel(_terrainTextureOptions with
         {
+            // A soft light, drawn smooth: a power-of-two square well under the terrain's size.
+            MatchScreenPixels = false,
             MaxTextureSize = Math.Min(GlowTextureSize, _terrainTextureOptions.MaxTextureSize),
             DetailTexelsPerBlock = 1,
             DetailMaxTextureSize = 0,
@@ -949,6 +958,33 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
             texture.SetDataInternal(0, source);
         }
     }
+
+    /// <summary>Screen pixels per map-surface unit: the widget's scale on screen.</summary>
+    private float ScreenPixelsPerUnit()
+    {
+        var matrix = GlobalTransform;
+        var scale = MathF.Sqrt((matrix.M11 * matrix.M11) + (matrix.M12 * matrix.M12));
+        return float.IsFinite(scale) && scale > 0f ? scale : 1f;
+    }
+
+    internal enum TerrainSampler
+    {
+        Crisp,
+        Smooth,
+    }
+
+    /// <summary>
+    /// How the terrain texture is sampled, by the reference map's rule (Diorama's MapViewport
+    /// sampling): texels shown at least 1.5 screen pixels across stay crisp, so blocks keep their
+    /// edges; magnified by less, crisp texels would come out uneven — one screen pixel wide here,
+    /// two there — so they blend. A turned map always blends, or its texels would crawl as it turns.
+    /// </summary>
+    internal static TerrainSampler TerrainSampling(float screenPixelsPerTexel, float rotationRadians) =>
+        rotationRadians == 0f && screenPixelsPerTexel >= CrispFromScreenPixelsPerTexel
+            ? TerrainSampler.Crisp
+            : TerrainSampler.Smooth;
+
+    internal const float CrispFromScreenPixelsPerTexel = 1.5f;
 
     internal void Draw(MapSurfaceDrawContext context)
     {
