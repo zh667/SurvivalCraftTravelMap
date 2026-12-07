@@ -1227,16 +1227,26 @@ public sealed class TravelMapComponent : Component, IUpdateable, IDrawable
         {
             _framesSinceExplorationObserve = 0;
             _lastObservedCenter = center;
-            _cachedLoadedChunks = Terrain.Terrain.AllocatedChunks
+            // In view are the chunks whose blocks are there, light worked out or not: at each step
+            // of dusk and dawn the game sends every chunk back to work its light out again
+            // (TerrainUpdater: DowngradeAllChunksState(InvalidLight) on a new sky light), and a
+            // chunk that dropped out of view and came back was recorded again, its light and shade
+            // redrawn after — the map flickered at dusk, and all night long while the player slept
+            // (the user, 2026-12-07). Recording itself still waits for a readable chunk.
+            var held = Terrain.Terrain.AllocatedChunks
                 .Where(chunk => chunk is not null
-                    && SurvivalcraftTerrainMapSource.IsSurfaceReadable(chunk.State))
-                .Select(chunk => new TerrainChunkCoordinate(chunk.Coords.X, chunk.Coords.Y))
-                .Distinct()
-                .OrderBy(chunk => DistanceSquared(chunk, center))
-                .ThenBy(chunk => chunk.X)
-                .ThenBy(chunk => chunk.Z)
+                    && SurvivalcraftTerrainMapSource.HoldsContents(chunk.State))
+                .Select(chunk => (Coordinate: new TerrainChunkCoordinate(chunk.Coords.X, chunk.Coords.Y), Readable: SurvivalcraftTerrainMapSource.IsSurfaceReadable(chunk.State)))
+                .DistinctBy(chunk => chunk.Coordinate)
+                .OrderBy(chunk => DistanceSquared(chunk.Coordinate, center))
+                .ThenBy(chunk => chunk.Coordinate.X)
+                .ThenBy(chunk => chunk.Coordinate.Z)
                 .ToArray();
-            _explorationScheduler.ObserveChunks(center, _cachedLoadedChunks);
+            _cachedLoadedChunks = held
+                .Where(chunk => chunk.Readable)
+                .Select(chunk => chunk.Coordinate)
+                .ToArray();
+            _explorationScheduler.ObserveChunks(center, held.Select(chunk => chunk.Coordinate).ToArray());
             WatchModifiedChunks();
             ResumeUnfinishedRelief();
         }

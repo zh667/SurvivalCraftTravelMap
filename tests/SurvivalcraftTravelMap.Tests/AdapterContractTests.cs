@@ -82,6 +82,18 @@ public sealed class AdapterContractTests
         Assert.All(states, state => Assert.False(SurvivalcraftTerrainMapSource.IsSurfaceReadable(state)));
     }
 
+    [Fact]
+    public void A_chunk_sent_back_to_work_its_light_out_still_holds_its_blocks()
+    {
+        // Dusk and dawn send every chunk back to InvalidLight: still in view, not yet readable.
+        Assert.True(SurvivalcraftTerrainMapSource.HoldsContents(TerrainChunkState.InvalidLight));
+        Assert.False(SurvivalcraftTerrainMapSource.IsSurfaceReadable(TerrainChunkState.InvalidLight));
+        Assert.False(SurvivalcraftTerrainMapSource.HoldsContents(TerrainChunkState.InvalidContents4));
+        Assert.All(
+            Enum.GetValues<TerrainChunkState>().Where(SurvivalcraftTerrainMapSource.IsSurfaceReadable),
+            state => Assert.True(SurvivalcraftTerrainMapSource.HoldsContents(state)));
+    }
+
     [Theory]
     [InlineData(TerrainChunkState.InvalidPropagatedLight)]
     [InlineData(TerrainChunkState.InvalidVertices1)]

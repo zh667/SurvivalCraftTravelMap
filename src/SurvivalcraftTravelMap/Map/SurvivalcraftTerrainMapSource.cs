@@ -22,6 +22,13 @@ public sealed class SurvivalcraftTerrainMapSource(SubsystemTerrain terrain) : IT
     internal static bool IsSurfaceReadable(TerrainChunkState state) =>
         state >= TerrainChunkState.InvalidPropagatedLight;
 
+    /// <summary>
+    /// The chunk's blocks are there, its light perhaps not (yet, or again: the game sends every
+    /// chunk back to <see cref="TerrainChunkState.InvalidLight"/> when the sky's light changes).
+    /// </summary>
+    internal static bool HoldsContents(TerrainChunkState state) =>
+        state >= TerrainChunkState.InvalidLight;
+
     public int GetTopHeight(int x, int z) => TopHeight(x, z);
 
     /// <summary>

@@ -252,9 +252,13 @@ public sealed class PackageStructureTests
             < IndexOfCode(update, "if (_miniMap is null || _settings is null)"));
 
         AssertCodeContains(exploration, "Terrain.Terrain.AllocatedChunks");
+        // In view: every chunk whose blocks are there (dusk sends them all back to work their light
+        // out); recorded and cave-sampled: the readable ones only.
+        AssertCodeContains(exploration, "SurvivalcraftTerrainMapSource.HoldsContents(chunk.State)");
         AssertCodeContains(exploration, "SurvivalcraftTerrainMapSource.IsSurfaceReadable(chunk.State)");
-        AssertCodeContains(exploration, ".OrderBy(chunk => DistanceSquared(chunk, center))");
-        AssertCodeContains(exploration, "_explorationScheduler.ObserveChunks(center, _cachedLoadedChunks);");
+        AssertCodeContains(exploration, ".OrderBy(chunk => DistanceSquared(chunk.Coordinate, center))");
+        AssertCodeContains(exploration, ".Where(chunk => chunk.Readable)");
+        AssertCodeContains(exploration, "_explorationScheduler.ObserveChunks(center, held.Select(chunk => chunk.Coordinate).ToArray());");
         AssertCodeDoesNotContain(exploration, "_settings.MiniMapSize");
         AssertCodeDoesNotContain(exploration, "_settings.MiniMapBlocksPerPixel");
         AssertCodeContains(exploration, "_explorationScheduler.ReconcileCoverage(");
@@ -268,7 +272,7 @@ public sealed class PackageStructureTests
             "_explorationScheduler.GetPendingAttempts(MaximumChunkAttemptsPerFrame)",
             "bounded pending snapshot");
         Assert.True(
-            IndexOfCode(exploration, "_explorationScheduler.ObserveChunks(center, _cachedLoadedChunks);")
+            IndexOfCode(exploration, "_explorationScheduler.ObserveChunks(center, held.Select(chunk => chunk.Coordinate).ToArray());")
             < IndexOfCode(
                 exploration,
                 "foreach (var chunk in _explorationScheduler.GetPendingAttempts(MaximumChunkAttemptsPerFrame))"));
