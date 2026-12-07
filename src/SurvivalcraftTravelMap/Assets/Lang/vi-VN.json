@@ -34,6 +34,7 @@
     "mapLookShaded": "Ánh sáng & bóng",
     "mapLookOblique": "3D",
     "useTextureGrain": "Vẽ hạt kết cấu khối khi phóng to",
+    "mapLighting": "Ánh sáng (bóng đổ, góc và bậc)",
     "acceptTeleportInvitations": "Chấp nhận lời mời dịch chuyển tức thời của người chơi",
     "miniMapZoom": "Khối bản đồ nhỏ/pixel",
     "largeMapZoom": "Khối bản đồ lớn/pixel",

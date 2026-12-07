@@ -34,6 +34,7 @@
     "mapLookShaded": "ضوء وظل",
     "mapLookOblique": "ثلاثي الأبعاد",
     "useTextureGrain": "رسم حبيبات نسيج الكتل عند التكبير",
+    "mapLighting": "الإضاءة (الظلال وتظليل الزوايا والدرجات)",
     "acceptTeleportInvitations": "قبول دعوات اللاعب للانتقال الآني",
     "miniMapZoom": "كتل الخريطة المصغرة/البكسل",
     "largeMapZoom": "كتل خريطة كبيرة/بكسل",

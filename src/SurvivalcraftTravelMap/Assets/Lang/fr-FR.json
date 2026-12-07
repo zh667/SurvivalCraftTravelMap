@@ -34,6 +34,7 @@
     "mapLookShaded": "Ombre et lumière",
     "mapLookOblique": "3D",
     "useTextureGrain": "Afficher le grain des textures en zoomant",
+    "mapLighting": "Éclairage (ombres, coins et marches)",
     "acceptTeleportInvitations": "Accepter les invitations de téléportation des joueurs",
     "miniMapZoom": "Blocs/pixel de mini-carte",
     "largeMapZoom": "Grands blocs de carte/pixel",

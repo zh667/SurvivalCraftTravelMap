@@ -16,7 +16,7 @@ public enum MapLook
 public static class MapLooks
 {
     /// <summary>The looks the settings offer, in order.</summary>
-    public static IReadOnlyList<MapLook> Offered { get; } = [MapLook.Flat, MapLook.Shaded, MapLook.Oblique];
+    public static IReadOnlyList<MapLook> Offered { get; } = [MapLook.Flat, MapLook.Shaded];
 
     /// <summary>True when the look lights the ground around torches at night.</summary>
     public static bool Glows(this MapLook look) => look != MapLook.Flat;

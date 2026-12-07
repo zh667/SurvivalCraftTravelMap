@@ -34,6 +34,7 @@
     "mapLookShaded": "Світло й тінь",
     "mapLookOblique": "3D",
     "useTextureGrain": "Зернистість текстур блоків при наближенні",
+    "mapLighting": "Освітлення (тіні, кути й уступи)",
     "acceptTeleportInvitations": "Приймати запрошення на телепортацію гравця",
     "miniMapZoom": "Блоки/піксель мінікарти",
     "largeMapZoom": "Великі блоки карти/піксель",

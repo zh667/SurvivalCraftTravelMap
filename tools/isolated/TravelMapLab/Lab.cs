@@ -285,7 +285,8 @@ public class Lab : ModLoader
         var info = GameManager.Project.FindSubsystem<SubsystemGameInfo>(true);
         var looks = lookProperty is null
             ? new object?[] { null }
-            : Enum.GetNames(lookProperty.PropertyType).Cast<object?>().ToArray();
+            // The oblique look was taken out before 2.9.1 shipped; its code stays, unreachable from settings.
+            : Enum.GetNames(lookProperty.PropertyType).Where(name => name != "Oblique").Cast<object?>().ToArray();
         foreach (var lookName in looks)
         {
             var prefix = lookName is null ? "look" : "look_" + ((string)lookName).ToLowerInvariant();
@@ -296,6 +297,14 @@ public class Lab : ModLoader
                 info.WorldSettings.TimeOfDayMode = time;
                 foreach (var x in Seconds(3)) yield return x;
                 Shot($"{prefix}_minimap_{label}");
+
+                // The mini map at its closest zoom (2.9.1: two texels a block with light on).
+                var miniZoom = settings.GetType().GetProperty("MiniMapBlocksPerPixel")!;
+                var miniBefore = miniZoom.GetValue(settings)!;
+                miniZoom.SetValue(settings, 0.5f);
+                foreach (var x in Seconds(3)) yield return x;
+                Shot($"{prefix}_minimap_0.5_{label}");
+                miniZoom.SetValue(settings, miniBefore);
                 foreach (var zoom in new[] { 0.5f, 0.2f })
                 {
                     var dialog = OpenLargeMap(new Vector2(spawn.X, spawn.Z));
@@ -471,7 +480,7 @@ public class Lab : ModLoader
         var size = Window.Size;
         var width = size.X > 0 ? size.X : 1280;
         var height = size.Y > 0 ? size.Y : 720;
-        var looks = lookProperty is null ? new object?[] { null } : new object?[] { "Flat", "Shaded", "Shaded@0.5", "ShadedB", "Oblique", "Oblique@0.5" };
+        var looks = lookProperty is null ? new object?[] { null } : new object?[] { "Flat", "Shaded", "Shaded@0.5", "ShadedB" };
 
         // Texture grain (step 3's option B) is a static of the map's; looked up by name so the lab
         // still runs against builds without it.

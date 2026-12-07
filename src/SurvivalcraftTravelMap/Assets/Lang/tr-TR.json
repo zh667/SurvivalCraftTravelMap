@@ -34,6 +34,7 @@
     "mapLookShaded": "Işık ve gölge",
     "mapLookOblique": "3B",
     "useTextureGrain": "Yakınlaştırınca blok doku dokusunu çiz",
+    "mapLighting": "Aydınlatma (gölgeler, köşe ve basamak gölgeleri)",
     "acceptTeleportInvitations": "Oyuncu ışınlama davetlerini kabul et",
     "miniMapZoom": "Minimap blokları/piksel",
     "largeMapZoom": "Büyük harita blokları/piksel",

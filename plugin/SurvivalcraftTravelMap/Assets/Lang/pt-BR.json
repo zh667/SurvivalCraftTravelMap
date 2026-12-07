@@ -34,6 +34,7 @@
     "mapLookShaded": "Luz e sombra",
     "mapLookOblique": "3D",
     "useTextureGrain": "Mostrar o grão da textura ao aproximar",
+    "mapLighting": "Iluminação (sombras, cantos e degraus)",
     "acceptTeleportInvitations": "Aceitar convites de teletransporte",
     "miniMapZoom": "Blocos/pixel do minimapa",
     "largeMapZoom": "Blocos/pixel do mapa grande",

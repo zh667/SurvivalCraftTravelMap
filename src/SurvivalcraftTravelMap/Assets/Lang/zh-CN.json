@@ -34,6 +34,7 @@
     "mapLookShaded": "光影",
     "mapLookOblique": "立体",
     "useTextureGrain": "放大时画出方块贴图颗粒",
+    "mapLighting": "光照（影子、墙角和台阶的明暗）",
     "acceptTeleportInvitations": "接受玩家传送邀请",
     "miniMapZoom": "小地图 方块/像素",
     "largeMapZoom": "大地图 方块/像素",

@@ -135,6 +135,26 @@ public sealed class MapDetailPainterTests
     }
 
     [Fact]
+    public void The_mini_map_draws_a_block_two_texels_across_at_its_closest_zoom()
+    {
+        var model = new MiniMapTerrainTextureModel(MiniMapTerrainTextureOptions.MiniMap)
+        {
+            RefillTimestampProvider = static () => 0L,
+            LookSource = static () => MapLook.Shaded,
+            SeasonSource = static () => default,
+        };
+        var source = new Source((_, _) => Pixel(Ground));
+
+        model.Update(source, new MapTransform(default, 0.5f, new Vector2(160f, 160f), 0f), 1f, 0.0);
+        Assert.Equal(2, model.TexelsPerBlock);
+        Assert.True(model.TextureSize <= MiniMapTerrainTextureModel.MaxTextureSize);
+
+        model.Update(source, new MapTransform(default, 1f, new Vector2(160f, 160f), 0f), 1f, 1.0);
+        model.Update(source, new MapTransform(default, 1f, new Vector2(160f, 160f), 0f), 1f, 2.0);
+        Assert.Equal(1, model.TexelsPerBlock);
+    }
+
+    [Fact]
     public void The_flat_look_keeps_a_texel_per_block()
     {
         var model = CreateModel(MapLook.Flat);

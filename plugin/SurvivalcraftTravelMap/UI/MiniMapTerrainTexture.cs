@@ -25,7 +25,14 @@ internal interface IExploredMapTileVersionSource
 /// </summary>
 internal sealed record MiniMapTerrainTextureOptions
 {
-    public static MiniMapTerrainTextureOptions MiniMap { get; } = new();
+    /// <summary>
+    /// The mini map: zoomed in to two pixels a block (its closest, 0.5), a block is drawn 2 texels
+    /// across with its corners, outlines and shadow edges, within the same 512 buffer.
+    /// </summary>
+    public static MiniMapTerrainTextureOptions MiniMap { get; } = new()
+    {
+        DetailTexelsPerBlock = 2,
+    };
 
     /// <summary>
     /// Sizing for the full-screen large map. The buffer is deliberately much larger than the mini

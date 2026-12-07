@@ -177,7 +177,8 @@ public sealed class TravelMapSettings
             HeightShadingStyle = HeightShadingStyle.Standard;
         }
 
-        if (!Enum.IsDefined(MapLook))
+        // The oblique view never shipped: development settings that chose it get the light on.
+        if (!Enum.IsDefined(MapLook) || MapLook == global::SurvivalcraftTravelMap.Map.MapLook.Oblique)
         {
             MapLook = global::SurvivalcraftTravelMap.Map.MapLook.Shaded;
         }

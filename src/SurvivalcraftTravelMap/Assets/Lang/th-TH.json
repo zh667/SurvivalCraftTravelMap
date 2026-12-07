@@ -34,6 +34,7 @@
     "mapLookShaded": "แสงและเงา",
     "mapLookOblique": "3 มิติ",
     "useTextureGrain": "แสดงลายพื้นผิวบล็อกเมื่อซูมเข้า",
+    "mapLighting": "แสงเงา (เงา มุม และขั้นบันได)",
     "acceptTeleportInvitations": "ตอบรับคําเชิญเทเลพอร์ตของผู้เล่น",
     "miniMapZoom": "บล็อกแผนที่ย่อ/พิกเซล",
     "largeMapZoom": "บล็อกแผนที่ขนาดใหญ่/พิกเซล",

@@ -628,6 +628,22 @@ public sealed class TravelMapSettingsStoreTests
     }
 
     [Fact]
+    public async Task Development_settings_with_the_oblique_view_load_with_the_light_on()
+    {
+        using var directory = new UiTemporaryDirectory();
+        var store = new TravelMapSettingsStore(directory.Path);
+        await File.WriteAllTextAsync(
+            store.SettingsPath,
+            "{\"schemaVersion\":3,\"MapLook\":\"Oblique\"}",
+            TestContext.Current.CancellationToken);
+
+        var result = await store.LoadWithOutcomeAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(SurvivalcraftTravelMap.Map.MapLook.Shaded, result.Settings.MapLook);
+        Assert.DoesNotContain(SurvivalcraftTravelMap.Map.MapLook.Oblique, SurvivalcraftTravelMap.Map.MapLooks.Offered);
+    }
+
+    [Fact]
     public async Task Texture_grain_choice_survives_a_save_and_a_reload()
     {
         using var directory = new UiTemporaryDirectory();

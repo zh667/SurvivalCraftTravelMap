@@ -26,7 +26,6 @@ public sealed class TravelMapSettingsWidget : CanvasWidget
     private readonly List<BevelledButtonWidget> _sizeButtons = [];
     private readonly List<BevelledButtonWidget> _shapeButtons = [];
     private readonly List<BevelledButtonWidget> _heightShadingButtons = [];
-    private readonly List<BevelledButtonWidget> _mapLookButtons = [];
     private readonly List<BevelledButtonWidget> _largeMapDetailButtons = [];
     private readonly List<(CheckboxWidget Widget, Func<bool> Read, Action<bool> Assign)> _toggleBindings = [];
     private bool _refreshingControls;
@@ -142,25 +141,14 @@ public sealed class TravelMapSettingsWidget : CanvasWidget
             value => settings.UseDayNightTint = value));
         settingsStack.Children.Add(CreateSectionLabel(
             TravelMapText.Get("mapLook", "地图画面")));
-        var mapLookStack = new StackPanelWidget
-        {
-            Direction = LayoutDirection.Horizontal,
-            Margin = new Vector2(2f),
-        };
-        settingsStack.Children.Add(mapLookStack);
-        foreach (var look in global::SurvivalcraftTravelMap.Map.MapLooks.Offered)
-        {
-            var button = new BevelledButtonWidget
-            {
-                Text = TravelMapText.MapLook(look),
-                Size = new Vector2(86f, 38f),
-                Color = SnowText,
-                CenterColor = look == settings.MapLook ? Moss : Basalt,
-                Tag = look,
-            };
-            _mapLookButtons.Add(button);
-            mapLookStack.Children.Add(button);
-        }
+        // Light on: shadows, corner shading and step outlines (Shaded); off: one flat colour a block.
+        // The oblique view was taken out before 2.9.1 shipped (2026-12-07, the user's choice).
+        settingsStack.Children.Add(CreateToggle(
+            TravelMapText.Get("mapLighting", "光照（影子、墙角和台阶的明暗）"),
+            () => settings.MapLook != global::SurvivalcraftTravelMap.Map.MapLook.Flat,
+            value => settings.MapLook = value
+                ? global::SurvivalcraftTravelMap.Map.MapLook.Shaded
+                : global::SurvivalcraftTravelMap.Map.MapLook.Flat));
 
         settingsStack.Children.Add(CreateToggle(
             TravelMapText.Get("useTextureGrain", "放大时画出方块贴图颗粒"),
@@ -384,15 +372,6 @@ public sealed class TravelMapSettingsWidget : CanvasWidget
             }
         }
 
-        foreach (var button in _mapLookButtons)
-        {
-            if (button.IsClicked && button.Tag is global::SurvivalcraftTravelMap.Map.MapLook look)
-            {
-                _settings.MapLook = look;
-                RefreshMapLookButtons();
-                Persist();
-            }
-        }
 
         foreach (var button in _heightShadingButtons)
         {
@@ -514,7 +493,6 @@ public sealed class TravelMapSettingsWidget : CanvasWidget
             _compassFontScale.Text = _settings.CompassFontScale.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
             RefreshSizeButtons();
             RefreshShapeButtons();
-            RefreshMapLookButtons();
             RefreshHeightShadingButtons();
             RefreshLargeMapDetailButtons();
         }
@@ -627,16 +605,6 @@ public sealed class TravelMapSettingsWidget : CanvasWidget
         }
     }
 
-    private void RefreshMapLookButtons()
-    {
-        foreach (var button in _mapLookButtons)
-        {
-            if (button.Tag is global::SurvivalcraftTravelMap.Map.MapLook look)
-            {
-                button.CenterColor = look == _settings.MapLook ? Moss : Basalt;
-            }
-        }
-    }
 
     private void RefreshHeightShadingButtons()
     {

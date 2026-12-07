@@ -34,6 +34,7 @@
     "mapLookShaded": "Light & shade",
     "mapLookOblique": "3D",
     "useTextureGrain": "Draw block texture grain when zoomed in",
+    "mapLighting": "Lighting (shadows, corner and step shading)",
     "acceptTeleportInvitations": "Accept player teleport invitations",
     "miniMapZoom": "Minimap blocks/pixel",
     "largeMapZoom": "Large map blocks/pixel",
