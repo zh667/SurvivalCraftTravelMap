@@ -145,6 +145,7 @@ public class Lab : ModLoader
                 "colorcheck" => ColorCheck(),
                 "settings" => SettingsBatch(),
                 "sun" => SunMode(),
+                "zoom" => ZoomMode(),
                 _ => Season(),
             }).GetEnumerator();
             if (!script.MoveNext())
@@ -164,6 +165,152 @@ public class Lab : ModLoader
         {
             Finish(new { passed = false, mode, checks, metrics, notes, longFrames, error = e.ToString() });
         }
+    }
+
+    // ---- zoom: how much the same land changes from one zoom to the next (against Diorama, where it hardly does) ----
+
+    static IEnumerable<bool> ZoomMode()
+    {
+        foreach (var x in EnterWorld(Summer)) yield return x;
+        NoteDataRoot();
+        var settings = Field<TravelMapSettings>(Map, "_settings");
+        settings.ShowCreatureMarkers = false;
+        settings.UseDayNightTint = true;
+        settings.MapLook = MapLook.Shaded;
+        var spawn = data.ComponentPlayer.ComponentBody.Position;
+        for (var dz = -2; dz <= 2; dz++)
+        {
+            for (var dx = -2; dx <= 2; dx++)
+            {
+                phase = $"explore {dx},{dz}";
+                Teleport(new Vector3(spawn.X + (dx * 64), 120f, spawn.Z + (dz * 64)));
+                foreach (var x in Seconds(3)) yield return x;
+            }
+        }
+
+        Teleport(new Vector3(spawn.X, 120f, spawn.Z));
+        foreach (var x in Seconds(4)) yield return x;
+        if (FieldOrNull(Map, "_reliefBaker") is { } baker)
+        {
+            var pendingRelief = baker.GetType().GetProperty("PendingCount")!;
+            foreach (var x in Until(() => (int)pendingRelief.GetValue(baker)! == 0, 90, "relief bake idle")) yield return x;
+        }
+
+        var info = GameManager.Project.FindSubsystem<SubsystemGameInfo>(true);
+        info.WorldSettings.TimeOfDayMode = TimeOfDayMode.Changing;
+        var clock = GameManager.Project.FindSubsystem<SubsystemTimeOfDay>(true);
+        var source = (TileStoreMapPixelSource?)typeof(TravelMapComponent)
+            .GetProperty("SurfacePixelSource", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(Map);
+        var layer = source is null ? null : typeof(TileStoreMapPixelSource).GetProperty("LiveLight", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(source);
+        int Pending() => layer is null ? 0 : (int)layer.GetType().GetProperty("PendingCount")!.GetValue(layer)!;
+        var follow = typeof(TravelMapSettings).GetProperty("ShadowsFollowSun");
+        var center = new Vector2(MathF.Floor(spawn.X) + 0.5f, MathF.Floor(spawn.Z) + 0.5f);
+        var shots = new List<object>();
+        foreach (var (config, live, time) in new[] { ("fixed", false, clock.Midday), ("live", true, clock.Midday - 0.15f) })
+        {
+            if (follow is null && live) continue;
+            follow?.SetValue(settings, live);
+            pinnedTime = time;
+            foreach (var x in Seconds(2)) yield return x;
+            foreach (var zoom in new[] { 0.25f, 0.35f, 0.5f, 0.7f, 1f, 1.4f, 2f, 2.8f, 4f })
+            {
+                phase = $"zoom {config} {zoom}";
+                var dialog = OpenLargeMap(center);
+                var mapSettings = FieldOrNull(dialog, "_settings")!;
+                mapSettings.GetType().GetProperty("LargeMapBlocksPerPixel")!.SetValue(mapSettings, zoom);
+                foreach (var x in Seconds(1)) yield return x;
+                dialog.GetType().GetMethod("ResetToWorld")!.Invoke(dialog, [new System.Numerics.Vector2(center.X, center.Y)]);
+                var surface = Field<MapSurfaceWidget>(dialog, "_surface");
+                var modelField = typeof(MapSurfaceWidget).GetField("_terrainTextureModel", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                int Dirty() => modelField.GetValue(surface) is { } m ? (int)m.GetType().GetProperty("DirtyCellCount", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(m)! : -1;
+                var started = Time.RealTime;
+                foreach (var x in Seconds(1.5)) yield return x;
+                while (Time.RealTime - started < 20 && !(Dirty() == 0 && Pending() == 0)) yield return true;
+                foreach (var x in Seconds(1)) yield return x;
+                var transform = surface.Transform;
+                Vector2 At(float wx, float wz)
+                {
+                    var local = transform.WorldToScreen(new System.Numerics.Vector2(wx, wz));
+                    return surface.WidgetToScreen(new Vector2(local.X, local.Y));
+                }
+
+                var a = At(center.X - 64, center.Y - 64);
+                var b = At(center.X + 64, center.Y + 64);
+                var size = Window.Size;
+                var name = $"zoom_{config}_{zoom:0.00}.png";
+                SettingsManager.ShowGuiInScreenshots = true;
+                SettingsManager.ShowLogoInScreenshots = false;
+                phase = $"zoom {config} {zoom} shot";
+                if (!Phone) ScreenCaptureManager.Capture(size.X > 0 ? size.X : 1280, size.Y > 0 ? size.Y : 720, name);
+                var model = modelField.GetValue(surface);
+                int MProp(string n) => model?.GetType().GetProperty(n, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(model) is int v ? v : -1;
+                shots.Add(new { name, config, zoom, blocksPerPixel = transform.BlocksPerPixel, fillSeconds = Math.Round(Time.RealTime - started, 2), minus64 = new[] { a.X, a.Y }, plus64 = new[] { b.X, b.Y }, textureSize = MProp("TextureSize"), texelBlocks = MProp("TexelBlocks"), texelsPerBlock = MProp("TexelsPerBlock"), dirty = Dirty(), pending = Pending(), baked = layer is null ? -1L : (long)layer.GetType().GetProperty("BakedCount")!.GetValue(layer)! });
+                yield return true;
+                yield return true;
+                CloseLargeMap();
+                foreach (var x in Seconds(0.5)) yield return x;
+            }
+        }
+
+        // A pinch: 0.25 -> 4 blocks a pixel over 4 s, a pause, and back, frame by frame.
+        follow?.SetValue(settings, false);
+        pinnedTime = clock.Midday;
+        {
+            phase = "zoom sweep";
+            var dialog = OpenLargeMap(center);
+            var mapSettings = FieldOrNull(dialog, "_settings")!;
+            var bppProp = mapSettings.GetType().GetProperty("LargeMapBlocksPerPixel")!;
+            bppProp.SetValue(mapSettings, 0.25f);
+            foreach (var x in Seconds(1)) yield return x;
+            dialog.GetType().GetMethod("ResetToWorld")!.Invoke(dialog, [new System.Numerics.Vector2(center.X, center.Y)]);
+            var surface = Field<MapSurfaceWidget>(dialog, "_surface");
+            var modelField = typeof(MapSurfaceWidget).GetField("_terrainTextureModel", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            foreach (var x in Seconds(4)) yield return x;
+            var sweep = new List<object>();
+            var sweepShots = new List<object>();
+            var t0 = Time.RealTime;
+            var last = t0;
+            var shotAt = new Queue<double>([1.3, 2.6, 6.0, 7.3, 8.6]);
+            while (Time.RealTime - t0 < 12)
+            {
+                var t = Time.RealTime - t0;
+                var bpp = t < 4 ? 0.25f * MathF.Pow(16f, (float)(t / 4)) : t < 6 ? 4f : t < 10 ? 4f * MathF.Pow(1f / 16f, (float)((t - 6) / 4)) : 0.25f;
+                bppProp.SetValue(mapSettings, bpp);
+                var model = modelField.GetValue(surface);
+                int MProp(string n) => model?.GetType().GetProperty(n, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(model) is int v ? v : -1;
+                sweep.Add(new { t = Math.Round(t, 3), bpp = Math.Round(bpp, 3), frameMs = Math.Round((Time.RealTime - last) * 1000, 1), texelBlocks = MProp("TexelBlocks"), texelsPerBlock = MProp("TexelsPerBlock"), textureSize = MProp("TextureSize"), dirty = MProp("DirtyCellCount"), empty = MProp("EmptyCellCount") });
+                last = Time.RealTime;
+                if (shotAt.Count > 0 && t >= shotAt.Peek() && !Phone)
+                {
+                    shotAt.Dequeue();
+                    var transform = surface.Transform;
+                    Vector2 At(float wx, float wz)
+                    {
+                        var local = transform.WorldToScreen(new System.Numerics.Vector2(wx, wz));
+                        return surface.WidgetToScreen(new Vector2(local.X, local.Y));
+                    }
+
+                    var a = At(center.X - 64, center.Y - 64);
+                    var b = At(center.X + 64, center.Y + 64);
+                    var size = Window.Size;
+                    var name = $"sweep_{t:0.0}.png";
+                    ScreenCaptureManager.Capture(size.X > 0 ? size.X : 1280, size.Y > 0 ? size.Y : 720, name);
+                    sweepShots.Add(new { name, t, bpp, blocksPerPixel = transform.BlocksPerPixel, minus64 = new[] { a.X, a.Y }, plus64 = new[] { b.X, b.Y }, texelBlocks = MProp("TexelBlocks"), texelsPerBlock = MProp("TexelsPerBlock"), dirty = MProp("DirtyCellCount") });
+                    t0 += Time.RealTime - last;
+                    last = Time.RealTime;
+                }
+
+                yield return true;
+            }
+
+            metrics["zoomSweep"] = sweep;
+            metrics["zoomSweepShots"] = sweepShots;
+            CloseLargeMap();
+        }
+
+        pinnedTime = null;
+        metrics["zoomShots"] = shots;
+        metrics["center"] = $"{center.X},{center.Y}";
     }
 
     // ---- sun: shadows follow the game's sun (docs/plans/2026-12-07-live-sun-plan.md) ----
