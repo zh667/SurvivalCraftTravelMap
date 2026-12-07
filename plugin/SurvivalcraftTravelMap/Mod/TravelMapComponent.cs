@@ -709,7 +709,9 @@ public sealed class TravelMapComponent : Component, IUpdateable
             }
 
             MapSideColors.Set(sides);
-            Engine.Log.Information($"[TravelMap] Texture colours for {colors.Count} blocks outside the palette");
+            var patterns = BlockTextureColors.BuildPatterns(texture);
+            MapTopPatterns.Set(patterns);
+            Engine.Log.Information($"[TravelMap] Texture colours for {colors.Count} blocks outside the palette, grain for {patterns.Count} tops");
             return colors;
         }
         catch (Exception exception)

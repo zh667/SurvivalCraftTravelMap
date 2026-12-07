@@ -249,6 +249,7 @@ internal sealed class MiniMapTerrainTextureModel
     private int _presentedTextureSize;
     private int _presentedTexelShift;
     private MapDetailPainter? _detailPainter;
+    private int _patternVersion = MapTopPatterns.Version;
     private long _presentedOriginX;
     private long _presentedOriginZ;
 
@@ -430,6 +431,14 @@ internal sealed class MiniMapTerrainTextureModel
             _oblique = oblique;
             InvalidateContent();
             ApplyRequestedContentInvalidation();
+        }
+
+        // So does new texture grain (the patterns arrive once the world's textures are read).
+        var patterns = MapTopPatterns.Version;
+        if (patterns != _patternVersion)
+        {
+            _patternVersion = patterns;
+            MarkPaintedCellsForRepaint();
         }
 
         // A change of look repaints the same way. The night does not: it is a per-frame tint.

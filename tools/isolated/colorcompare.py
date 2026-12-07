@@ -12,6 +12,8 @@ from PIL import Image, ImageDraw, ImageFont
 before_rt, before_shots, after_rt, after_shots, look, out = sys.argv[1:7]
 # Optional: the two map panels' labels (default 2.9.1 / 修正后).
 before_label, after_label = (sys.argv[7:9] + ['2.9.1', '修正后'][len(sys.argv[7:9]):])[:2]
+# Optional: a different look for the second map panel (e.g. Shaded vs ShadedB from one run).
+after_look = sys.argv[9] if len(sys.argv) > 9 else look
 out = Path(out); out.mkdir(parents=True, exist_ok=True)
 load = lambda rt: {s['Name']: s for s in json.loads((Path(rt) / 'lab-result.json').read_text(encoding='utf-8'))['metrics']['colorcheck']['sites']}
 before, after = load(before_rt), load(after_rt)
@@ -49,12 +51,13 @@ for name, b in before.items():
     fy = slope(col, 'game', 1, 'z') != slope(col, 'map_' + look, 1, 'z')
     panels = [('游戏实拍', crop(Path(before_shots) / b['gameShot'], [x['game'] for x in b['blocks']], flip_x=fx, flip_y=fy)),
               (before_label, crop(Path(before_shots) / b['mapShots'][look], [x['map_' + look] for x in b['blocks']], sharp=True)),
-              (after_label, crop(Path(after_shots) / a['mapShots'][look], [x['map_' + look] for x in a['blocks']], sharp=True))]
+              (after_label, crop(Path(after_shots) / a['mapShots'][after_look], [x['map_' + after_look] for x in a['blocks']], sharp=True))]
     w = sum(p.width for _, p in panels) + 16 * (len(panels) - 1)
     sheet = Image.new('RGB', (w, panels[0][1].height + 44), (24, 24, 24))
     d = ImageDraw.Draw(sheet)
     x = 0
     for label, p in panels:
         sheet.paste(p, (x, 44)); d.text((x + 6, 6), f"{NAMES.get(name, name)} · {label}", fill=(235, 235, 235), font=font); x += p.width + 16
-    sheet.save(out / f"{name}_{look.lower()}.jpg", quality=90)
-    print('wrote', out / f"{name}_{look.lower()}.jpg", sheet.size)
+    stem = f"{name}_{look.lower()}" + ("" if after_look == look else f"_vs_{after_look.lower()}")
+    sheet.save(out / f"{stem}.jpg", quality=90)
+    print('wrote', out / f"{stem}.jpg", sheet.size)

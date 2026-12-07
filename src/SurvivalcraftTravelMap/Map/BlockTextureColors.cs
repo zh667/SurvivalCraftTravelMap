@@ -66,6 +66,57 @@ internal static class BlockTextureColors
         return colors;
     }
 
+    /// <summary>
+    /// Each block's top texture boiled down to <see cref="MapTopPatterns.Size"/> x <see cref="MapTopPatterns.Size"/>
+    /// brightness factors (a cell's mean luminance over the whole face's), for blocks whose top is
+    /// solid. The map multiplies a block's colour by them when it draws the block several texels
+    /// across, which brings the texture's grain back without moving the block's average colour.
+    /// </summary>
+    public static Dictionary<int, float[]> BuildPatterns(Texture2D? worldTexture)
+    {
+        var patterns = new Dictionary<int, float[]>();
+        var textures = new Dictionary<Texture2D, Rgba32[]?>();
+        var blocks = BlocksManager.Blocks;
+        for (var index = 1; index < blocks.Length; index++)
+        {
+            var block = blocks[index];
+            if (block is null or AirBlock)
+            {
+                continue;
+            }
+
+            try
+            {
+                var value = Terrain.MakeBlockValue(index);
+                var texture = GetTexture(block, value, worldTexture);
+                var slotsPerRow = GetSlotsPerRow(block, value);
+                var slot = block.GetFaceTextureSlot(4, value);
+                if (texture is null || slotsPerRow <= 0 || slot < 0 || slot >= slotsPerRow * slotsPerRow)
+                {
+                    continue;
+                }
+
+                if (!textures.TryGetValue(texture, out var pixels))
+                {
+                    pixels = ReadPixels(texture)?.Select(static c => new Rgba32(c.R, c.G, c.B, c.A)).ToArray();
+                    textures[texture] = pixels;
+                }
+
+                if (pixels is not null
+                    && MapTopPatterns.TryMeasure(pixels, texture.Width, texture.Height, slotsPerRow, slot, out var pattern))
+                {
+                    patterns[index] = pattern;
+                }
+            }
+            catch (Exception exception)
+            {
+                Log.Warning($"[TravelMap] No texture pattern for block {index}: {exception.Message}");
+            }
+        }
+
+        return patterns;
+    }
+
     private static Texture2D? GetTexture(Block block, int value, Texture2D? worldTexture) => worldTexture;
 
     private static int GetSlotsPerRow(Block block, int value) => 16;

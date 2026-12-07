@@ -471,7 +471,12 @@ public class Lab : ModLoader
         var size = Window.Size;
         var width = size.X > 0 ? size.X : 1280;
         var height = size.Y > 0 ? size.Y : 720;
-        var looks = lookProperty is null ? new object?[] { null } : new object?[] { "Flat", "Shaded", "Shaded@0.5" };
+        var looks = lookProperty is null ? new object?[] { null } : new object?[] { "Flat", "Shaded", "Shaded@0.5", "ShadedB", "ShadedB@0.5" };
+
+        // Texture grain (step 3's option B) is a static of the map's; looked up by name so the lab
+        // still runs against builds without it.
+        var grain = typeof(TravelMapComponent).Assembly.GetType("SurvivalcraftTravelMap.Map.MapTopPatterns")?.GetProperty("Strength");
+        notes.Add("texture grain " + (grain is null ? "not in this build" : "available"));
         var results = new List<object>();
         var textures = new List<object>();
         var perSite = new List<(string Name, int X, int Z, double Share, int Ground, List<Dictionary<string, object>> Blocks, Dictionary<string, string> MapShots)>();
@@ -510,7 +515,10 @@ public class Lab : ModLoader
                 var spec = (lookName as string ?? "default").Split('@');
                 var key = spec.Length > 1 ? spec[0] + "_half" : spec[0];
                 var zoom = spec.Length > 1 ? float.Parse(spec[1], System.Globalization.CultureInfo.InvariantCulture) : 0.25f;
-                if (lookName is not null) lookProperty!.SetValue(settings, Enum.Parse(lookProperty.PropertyType, spec[0]));
+                var optionB = spec[0].EndsWith("B");
+                if (optionB && grain is null) continue;
+                grain?.SetValue(null, optionB ? 1f : 0f);
+                if (lookName is not null) lookProperty!.SetValue(settings, Enum.Parse(lookProperty.PropertyType, optionB ? spec[0][..^1] : spec[0]));
                 var dialog = OpenLargeMap(new Vector2(site.X, site.Z));
                 var mapSettings = FieldOrNull(dialog, "_settings")!;
                 mapSettings.GetType().GetProperty("LargeMapBlocksPerPixel")!.SetValue(mapSettings, zoom);

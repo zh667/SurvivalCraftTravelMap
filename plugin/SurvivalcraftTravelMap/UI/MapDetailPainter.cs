@@ -10,6 +10,8 @@ namespace SurvivalcraftTravelMap.UI;
 /// stands at, blended across the top (TileBaker.ambientOcclusionTop, levels 0.6 / 0.74 / 0.87 / 1);</item>
 /// <item>outlines: the texels along a side where a block at least two higher stands are darkened
 /// by 38% (TileBaker's outline, drawn where a neighbour is more than 1.5 blocks nearer);</item>
+/// <item>texture grain, when <see cref="MapTopPatterns.Strength"/> is above 0: each texel's colour is
+/// scaled by its patch of the block's top texture;</item>
 /// <item>shadows with block-shaped edges: where the recorded sun changes from one block to the
 /// next, each texel traces its own ray to the sun over the recorded heights, so the shadow's edge
 /// runs through the block instead of along its border.</item>
@@ -94,6 +96,7 @@ internal sealed class MapDetailPainter
 
         var reachRead = false;
         var n = texelsPerBlock;
+        var grain = MapTopPatterns.Strength;
         var outlineStrength = n >= 4 ? Outline : Outline / 2f;
         for (var bz = 0; bz < blocks; bz++)
         {
@@ -134,9 +137,27 @@ internal sealed class MapDetailPainter
                 var bakedSun = relief.Sun / 255f;
                 var shadowEdge = IsShadowEdge(gx, gz, relief.Sun);
                 var occluded = nw < 1f || ne < 1f || sw < 1f || se < 1f;
+
+                // The texture's grain, on dry tops only: under water the recorded block is the floor.
+                var pattern = relief.WaterDepth == 0 && MapTopPatterns.TryGet(relief.Content, out var found) ? found : null;
+                var turn = pattern is null ? 0 : MapTopPatterns.OrientationAt(worldX + bx, worldZ + bz);
                 if (!occluded && !shadowEdge && !outlineN && !outlineS && !outlineW && !outlineE)
                 {
-                    FillBlock(target, blockStart, stride, n, MapShading.Paint(pixel, color, paint));
+                    var plain = MapShading.Paint(pixel, color, paint);
+                    if (pattern is null)
+                    {
+                        FillBlock(target, blockStart, stride, n, plain);
+                        continue;
+                    }
+
+                    for (var tz = 0; tz < n; tz++)
+                    {
+                        for (var tx = 0; tx < n; tx++)
+                        {
+                            target[blockStart + (tz * stride) + tx] = MapTopPatterns.Apply(plain, MapTopPatterns.Factor(pattern, tx, tz, n, grain, turn));
+                        }
+                    }
+
                     continue;
                 }
 
@@ -161,7 +182,8 @@ internal sealed class MapDetailPainter
                             edge = 1f - outlineStrength;
                         }
 
-                        target[row + tx] = MapShading.PaintDetail(pixel, color, paint, sun, ao, edge);
+                        var painted = MapShading.PaintDetail(pixel, color, paint, sun, ao, edge);
+                        target[row + tx] = pattern is null ? painted : MapTopPatterns.Apply(painted, MapTopPatterns.Factor(pattern, tx, tz, n, grain, turn));
                     }
                 }
             }

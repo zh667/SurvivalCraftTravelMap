@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Numerics;
 using System.Threading.Tasks;
 using SurvivalcraftTravelMap.Map;
@@ -189,6 +190,94 @@ public sealed class MapDetailPainterTests
         look = MapLook.Shaded;
         Fill(new Vector2(2818f, 2706f), 0.25f);
         Fill(new Vector2(2754f, 2682f), 0.5f);
+    }
+
+    [Fact]
+    public void A_top_texture_is_measured_as_patches_relative_to_its_mean()
+    {
+        // A 32 x 32 sheet of 2 x 2 slots of 16 pixels; slot 3 (bottom right) is dark on its left
+        // half (60) and light on its right (180).
+        var pixels = new Rgba32[32 * 32];
+        for (var y = 16; y < 32; y++)
+        {
+            for (var x = 16; x < 32; x++)
+            {
+                var v = (byte)(x < 24 ? 60 : 180);
+                pixels[(y * 32) + x] = new Rgba32(v, v, v, 255);
+            }
+        }
+
+        Assert.True(MapTopPatterns.TryMeasure(pixels, 32, 32, 2, 3, out var pattern));
+        Assert.Equal(0.5f, pattern[0], 3);
+        Assert.Equal(0.5f, pattern[1], 3);
+        Assert.Equal(1.5f, pattern[2], 3);
+        Assert.Equal(1.5f, pattern[15], 3);
+
+        // Halved: 1 + 0.5 * (f - 1). Two texels a block average two patches each.
+        Assert.Equal(0.75f, MapTopPatterns.Factor(pattern, 0, 0, 4, 0.5f), 3);
+        Assert.Equal(0.5f, MapTopPatterns.Factor(pattern, 0, 1, 2, 1f), 3);
+        Assert.Equal(1.5f, MapTopPatterns.Factor(pattern, 1, 0, 2, 1f), 3);
+        Assert.Equal(1f, MapTopPatterns.Factor(pattern, 0, 0, 1, 1f), 3);
+
+        // Turned: flipped across (1), down (2), transposed (4).
+        Assert.Equal(1.5f, MapTopPatterns.Factor(pattern, 0, 0, 4, 1f, 1), 3);
+        Assert.Equal(0.5f, MapTopPatterns.Factor(pattern, 0, 0, 4, 1f, 2), 3);
+        Assert.Equal(1.5f, MapTopPatterns.Factor(pattern, 0, 3, 4, 1f, 4), 3);
+        var turns = new HashSet<int>();
+        for (var x = 0; x < 64; x++) turns.Add(MapTopPatterns.OrientationAt(x, 7));
+        Assert.Equal(8, turns.Count);
+
+        // A slot that is mostly holes (slot 0, all transparent) is a plant: no pattern.
+        Assert.False(MapTopPatterns.TryMeasure(pixels, 32, 32, 2, 0, out _));
+    }
+
+    [Fact]
+    public void Texture_grain_varies_a_block_around_its_own_colour_only_when_switched_on()
+    {
+        var pattern = new float[16];
+        for (var i = 0; i < 16; i++)
+        {
+            pattern[i] = i % 2 == 0 ? 0.8f : 1.2f;
+        }
+
+        MapTopPatterns.Set(new Dictionary<int, float[]> { [8] = pattern });
+        try
+        {
+            MapTopPatterns.Strength = 0f;
+            var plain = Paint((_, _) => Pixel(Ground));
+            Assert.Equal(Texel(plain, 3, 3, 0, 0), Texel(plain, 3, 3, 1, 0));
+
+            MapTopPatterns.Strength = 1f;
+            var grainy = Paint((_, _) => Pixel(Ground));
+            var flat = MapShading.Paint(Pixel(Ground), Grass, Shaded);
+            var dark = int.MaxValue;
+            var light = int.MinValue;
+            for (var tz = 0; tz < N; tz++)
+            {
+                for (var tx = 0; tx < N; tx++)
+                {
+                    dark = Math.Min(dark, Brightness(Texel(grainy, 3, 3, tx, tz)));
+                    light = Math.Max(light, Brightness(Texel(grainy, 3, 3, tx, tz)));
+                }
+            }
+
+            Assert.True(dark < Brightness(flat) && Brightness(flat) < light, $"{dark} {flat} {light}");
+            var mean = 0.0;
+            for (var tz = 0; tz < N; tz++)
+            {
+                for (var tx = 0; tx < N; tx++)
+                {
+                    mean += Brightness(Texel(grainy, 3, 3, tx, tz));
+                }
+            }
+
+            Assert.InRange(mean / (N * N), Brightness(flat) - 2, Brightness(flat) + 2);
+        }
+        finally
+        {
+            MapTopPatterns.Strength = 0f;
+            MapTopPatterns.Set(new Dictionary<int, float[]>());
+        }
     }
 
     private static MiniMapTerrainTextureModel CreateModel(MapLook look) => CreateModel(() => look);
