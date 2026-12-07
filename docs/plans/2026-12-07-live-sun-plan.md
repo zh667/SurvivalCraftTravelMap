@@ -48,4 +48,4 @@
 | 太阳走一档后小地图画好 | 0.02～0.08 s | 0.03～0.09 s | 0.2～0.26 s |
 | 大地图（1 格/像素）走一档：重算 1024 块并重画完 | 1.0 s，帧 p99 8 ms | 1.0 s，帧 p99 13 ms | 2.4 s，帧 p99 25 ms（50 Hz 锁帧） |
 
-单元测试 1167 个全过（新增 LiveSunTests 17 个、发光层 1 个）。隔离测试模式 `--mode sun`，截图在 Windows `E:\projects\sctm-isolated\shots\runtime-sun-1.9.3.1-sun4-sun`、`runtime-net-sun`；手机备份 `sctm-backup-20261207-195335`，模组/设置/存档恢复后逐个比对一致。
+单元测试 1167 个全过（新增 LiveSunTests 16 个、发光层 1 个）。隔离测试模式 `--mode sun`，截图在 Windows `E:\projects\sctm-isolated\shots\runtime-sun-1.9.3.1-sun4-sun`、`runtime-net-sun`；手机备份 `sctm-backup-20261207-195335`，模组/设置/存档恢复后逐个比对一致。
