@@ -153,6 +153,15 @@ public sealed class TerrainMapSampler
         return Multiply(environmentColor, pixel.Color);
     }
 
+    /// <summary>How much of a block a flower or other small plant colours (the rest is the ground under it).</summary>
+    internal const float PlantCover = 0.3f;
+
+    private static Rgba32 Mix(Rgba32 plant, Rgba32 ground, float cover) => new(
+        (byte)MathF.Round((plant.R * cover) + (ground.R * (1f - cover))),
+        (byte)MathF.Round((plant.G * cover) + (ground.G * (1f - cover))),
+        (byte)MathF.Round((plant.B * cover) + (ground.B * (1f - cover))),
+        byte.MaxValue);
+
     internal const int SnowContent = 61;
     internal const int IceContent = 62;
     internal const int WaterContent = 18;
@@ -344,8 +353,21 @@ public sealed class TerrainMapSampler
 
         if (!pixel.NeedChangeWithEnvironment)
         {
+            // A flower covers a corner of its block: in game the grass under it is most of what
+            // shows, so it tints the ground rather than painting the block its own pure colour
+            // (red, purple and white squares scattered like confetti over every meadow).
+            var plantColor = pixel.Color;
+            if (isCrossPlant && topHeight > 0)
+            {
+                var groundContent = _terrain.GetContent(x, topHeight - 1, z);
+                if (groundContent > 0 && !_terrain.IsCrossPlant(groundContent))
+                {
+                    plantColor = Mix(pixel.Color, SampleSurface(x, z, topHeight - 1, groundContent).Color, PlantCover);
+                }
+            }
+
             return new TerrainSample(
-                pixel.Color,
+                plantColor,
                 isCrossPlant ? Math.Max(0, topHeight - 1) : topHeight,
                 isCrossPlant,
                 0,

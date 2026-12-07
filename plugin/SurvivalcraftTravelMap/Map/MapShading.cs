@@ -86,6 +86,14 @@ public static class MapShading
     /// <summary>The colour to draw for a terrain pixel whose colour the season has already resolved.</summary>
     public static Rgba32 Paint(in MapTerrainPixel pixel, Rgba32 color, in MapPaint paint)
     {
+        // Pixels without relief (recorded before 2.9.1) take the flat grade in every look, so they
+        // take the flat look's correction too.
+        var lit = paint.Look != MapLook.Flat && pixel.Relief.IsKnown;
+        return MapColorMatch.Correct(PaintLit(pixel, color, paint), lit ? paint.Look : MapLook.Flat, MapColorMatch.KindOf(pixel.Relief));
+    }
+
+    private static Rgba32 PaintLit(in MapTerrainPixel pixel, Rgba32 color, in MapPaint paint)
+    {
         if (paint.Look == MapLook.Flat || !pixel.Relief.IsKnown || color.A == 0)
         {
             return MapColorGrade.Apply(color, pixel.HeightShade, paint.Strength, paint.Tint);
@@ -131,7 +139,10 @@ public static class MapShading
     /// side), lit by the sky and a little of the sun, which stands toward the north-west and only
     /// grazes south faces, and darker than tops the way the game shades block sides.
     /// </summary>
-    public static Rgba32 PaintSide(in MapTerrainPixel pixel, Rgba32 color, in MapPaint paint)
+    public static Rgba32 PaintSide(in MapTerrainPixel pixel, Rgba32 color, in MapPaint paint) =>
+        MapColorMatch.Correct(PaintSideLit(pixel, color, paint), paint.Look, MapColorMatch.Kind.Ground);
+
+    private static Rgba32 PaintSideLit(in MapTerrainPixel pixel, Rgba32 color, in MapPaint paint)
     {
         if (color.A == 0)
         {
@@ -163,7 +174,10 @@ public static class MapShading
     /// The ground under a tree crown in the oblique view. The map keeps only the crown's colour, so
     /// it is drawn as the crown's colour deep in shade: undergrowth under the trees.
     /// </summary>
-    public static Rgba32 PaintFloor(in MapTerrainPixel pixel, Rgba32 color, in MapPaint paint)
+    public static Rgba32 PaintFloor(in MapTerrainPixel pixel, Rgba32 color, in MapPaint paint) =>
+        MapColorMatch.Correct(PaintFloorLit(pixel, color, paint), paint.Look, MapColorMatch.Kind.Leaves);
+
+    private static Rgba32 PaintFloorLit(in MapTerrainPixel pixel, Rgba32 color, in MapPaint paint)
     {
         if (color.A == 0)
         {
@@ -246,4 +260,77 @@ public static class MapShading
         var srgb = MapColorGrade.ToSrgbFloat(linear) * multiplier;
         return (byte)Math.Clamp((int)MathF.Round(srgb * 255f), 0, 255);
     }
+}
+
+/// <summary>
+/// Brings the map's colours to what the game itself shows. Measured on 2026-12-07 with the isolated
+/// lab's colorcheck mode (tools/isolated/colorcheck.py): the game photographed straight down over
+/// grass, forest, sand and a lake, against the large map over the same blocks, compared block by
+/// block. Sand matched (median CIE76 difference 7); grass, leaves and above all water came out far
+/// more saturated than in game (grass saturation 0.82 against the game's 0.55, water 0.71 against
+/// 0.26), which is what made the map look painted rather than like the world. These factors,
+/// applied in sRGB after all lighting, are the ones that fitted best per kind of ground
+/// (colorfit.py); leaves keep more of their colour than grass, and water loses most of it.
+/// </summary>
+public static class MapColorMatch
+{
+    public enum Kind : byte
+    {
+        Ground,
+        Leaves,
+        Water,
+    }
+
+    private readonly record struct Factors(float Saturation, float Brightness);
+
+    // Flat look: the stored colour graded as before. Shaded look: lit by the relief.
+    private static readonly Factors FlatGround = new(0.80f, 0.91f);
+    private static readonly Factors FlatLeaves = new(0.85f, 0.86f);
+    private static readonly Factors FlatWater = new(0.44f, 1.15f);
+    private static readonly Factors ShadedGround = new(0.65f, 0.92f);
+    private static readonly Factors ShadedLeaves = new(0.90f, 0.82f);
+    private static readonly Factors ShadedWater = new(0.40f, 1.0f);
+
+    /// <summary>What a pixel shows, from its relief; ground when the map recorded no relief there.</summary>
+    public static Kind KindOf(in MapRelief relief)
+    {
+        if (!relief.IsKnown)
+        {
+            return Kind.Ground;
+        }
+
+        if (relief.WaterDepth > 0)
+        {
+            return Kind.Water;
+        }
+
+        return relief.Content is 12 or 13 or 14 or 225 or 256 ? Kind.Leaves : Kind.Ground;
+    }
+
+    public static Rgba32 Correct(Rgba32 color, MapLook look, Kind kind)
+    {
+        if (color.A == 0)
+        {
+            return color;
+        }
+
+        var factors = (look == MapLook.Flat, kind) switch
+        {
+            (true, Kind.Leaves) => FlatLeaves,
+            (true, Kind.Water) => FlatWater,
+            (true, _) => FlatGround,
+            (false, Kind.Leaves) => ShadedLeaves,
+            (false, Kind.Water) => ShadedWater,
+            _ => ShadedGround,
+        };
+        var luminance = (0.2126f * color.R) + (0.7152f * color.G) + (0.0722f * color.B);
+        return new Rgba32(
+            Channel(color.R, luminance, factors),
+            Channel(color.G, luminance, factors),
+            Channel(color.B, luminance, factors),
+            color.A);
+    }
+
+    private static byte Channel(byte value, float luminance, Factors factors) =>
+        (byte)Math.Clamp((int)MathF.Round(factors.Brightness * (luminance + (factors.Saturation * (value - luminance)))), 0, 255);
 }

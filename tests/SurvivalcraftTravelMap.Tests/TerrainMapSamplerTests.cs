@@ -123,6 +123,35 @@ public sealed class TerrainMapSamplerTests
     }
 
     [Fact]
+    public void A_flower_tints_the_ground_under_it_instead_of_painting_its_own_colour()
+    {
+        // In game the grass under a flower is most of what shows; the map used to draw the whole
+        // block pure red, purple or white (colorcheck, 2026-12-07).
+        var source = new FakeTerrainMapSource(topHeight: 65, defaultContent: 20);
+        source.CrossPlantContents.Add(20);
+        for (var z = 0; z < TerrainChunkCoordinate.Size; z++)
+        {
+            for (var x = 0; x < TerrainChunkCoordinate.Size; x++)
+            {
+                source.SetContent(x, 64, z, 2);
+            }
+        }
+
+        var sampler = new TerrainMapSampler(source, CreatePixelData(overrides: new Dictionary<int, BlockPixelData>
+        {
+            [2] = Pixel(2, 100, 80, 60),
+            [20] = Pixel(20, 180, 0, 0),
+        }));
+        var colors = new Rgba32[TerrainChunkCoordinate.PixelCount];
+        var heightShades = new byte[TerrainChunkCoordinate.PixelCount];
+
+        Assert.True(sampler.TrySampleChunk(new TerrainChunkCoordinate(0, 0), colors, heightShades));
+
+        // 30 % flower, 70 % ground.
+        Assert.All(colors, color => Assert.Equal(new Rgba32(124, 56, 42, 255), color));
+    }
+
+    [Fact]
     public void Chunk_commit_seam_keeps_existing_tile_byte_identical_when_mid_chunk_sample_is_transparent()
     {
         var source = new FakeTerrainMapSource(topHeight: 64, defaultContent: 1);

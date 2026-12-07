@@ -128,7 +128,7 @@ public sealed class TerrainHeightShadingTests
 
         Assert.Equal(TestColors.Graded(new Rgba32(120, 80, 40, 255)), off);
         Assert.True(off.R > soft.R && soft.R > standard.R && standard.R > high.R);
-        Assert.Equal(MapColorGrade.Apply(new Rgba32(120, 80, 40, 255), 64, 1f, NightTint.Day), standard);
+        Assert.Equal(TestColors.Graded(new Rgba32(120, 80, 40, 255), shade: 64, strength: 1f), standard);
     }
 
     [Theory]

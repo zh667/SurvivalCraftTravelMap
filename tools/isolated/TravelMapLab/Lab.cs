@@ -128,6 +128,7 @@ public class Lab : ModLoader
                 "upgrade-new" => UpgradeNew(),
                 "attack" => Attack(),
                 "look" => Look(),
+                "colorcheck" => ColorCheck(),
                 _ => Season(),
             }).GetEnumerator();
             if (!script.MoveNext())
@@ -355,6 +356,197 @@ public class Lab : ModLoader
             metrics["blocksTextureSize"] = $"{texture.Width}x{texture.Height}";
         }
     }
+
+    // ---- colorcheck: the map's colours against the game's own picture ---------------------
+
+    /// <summary>
+    /// Finds a few areas each covered mostly by one kind of ground (grass, forest, sand, water, snow), photographs each
+    /// straight down with the game's own renderer (a fixed camera, no GUI) and then on the large map, flat and shaded.
+    /// For every block whose top is not hidden by a taller neighbour it reports where its top lands in each picture;
+    /// colorcheck.py samples the pictures there and compares the colours block by block.
+    /// </summary>
+    static IEnumerable<bool> ColorCheck()
+    {
+        foreach (var x in EnterWorld(Summer)) yield return x;
+        NoteDataRoot();
+        var settings = Field<TravelMapSettings>(Map, "_settings");
+        settings.ShowCreatureMarkers = false;
+        settings.UseDayNightTint = true;
+        var lookProperty = settings.GetType().GetProperty("MapLook");
+        var info = GameManager.Project.FindSubsystem<SubsystemGameInfo>(true);
+        info.WorldSettings.AreWeatherEffectsEnabled = false;
+        info.WorldSettings.TimeOfDayMode = TimeOfDayMode.Day;
+        SettingsManager.VisibilityRange = 128;
+        data.ComponentPlayer.ComponentLocomotion.IsCreativeFlyEnabled = true;
+        var spawn = data.ComponentPlayer.ComponentBody.Position;
+        var terrain = GameManager.Project.FindSubsystem<SubsystemTerrain>(true);
+        int Top(int x, int z) => terrain.Terrain.GetTopHeight(x, z);
+        int Content(int x, int z) => terrain.Terrain.GetCellContents(x, Top(x, z), z);
+
+        const int step = 64, reach = 3;
+        frameLog = [];
+        for (var dz = -reach; dz <= reach; dz++)
+        {
+            for (var dx = -reach; dx <= reach; dx++)
+            {
+                phase = $"explore {dx},{dz}";
+                Teleport(new Vector3(spawn.X + (dx * step), 140f, spawn.Z + (dz * step)));
+                foreach (var x in Seconds(3)) yield return x;
+            }
+        }
+
+        metrics["framesWhileExploring"] = Stats(frameLog);
+        frameLog = null;
+
+        // Pick, per kind, the 24 x 24 window (on an 8-block grid) with the most blocks of that kind on top, among
+        // blocks the map has recorded.
+        var kinds = new (string Name, int[] Ids)[]
+        {
+            ("grass", [8, 19]), ("forest", [12, 13, 14, 225, 256]), ("sand", [7]), ("water", [18]), ("snow", [61, 62]),
+        };
+        const int half = 12, span = 2 * half;
+        var sx = (int)MathF.Floor(spawn.X);
+        var sz = (int)MathF.Floor(spawn.Z);
+        var extent = (reach * step) - 16;
+        bool Recorded(int x, int z)
+        {
+            var c = TileCoordinate.FromWorld(x, z);
+            return Store.GetOrLoad(c.TileX, c.TileZ).TryGetTerrainPixel(c.LocalX, c.LocalZ, out var p) && p.Color.A > 0;
+        }
+
+        var sites = new List<(string Name, int X, int Z, double Share)>();
+        foreach (var (name, ids) in kinds)
+        {
+            (int X, int Z, double Share) best = (0, 0, 0);
+            for (var cz = sz - extent; cz <= sz + extent; cz += 8)
+            {
+                for (var cx = sx - extent; cx <= sx + extent; cx += 8)
+                {
+                    int hits = 0, seen = 0;
+                    for (var z = cz - half; z < cz + half; z += 2)
+                    for (var x = cx - half; x < cx + half; x += 2)
+                    {
+                        seen++;
+                        if (Array.IndexOf(ids, Content(x, z)) >= 0 && Recorded(x, z)) hits++;
+                    }
+
+                    var share = hits / (double)seen;
+                    if (share > best.Share) best = (cx, cz, share);
+                }
+            }
+
+            notes.Add($"site {name}: {best.X},{best.Z} share {best.Share:0.00}");
+            if (best.Share >= 0.4) sites.Add((name, best.X, best.Z, best.Share));
+        }
+
+        var gameWidget = data.ComponentPlayer.GameWidget;
+        var previousCamera = gameWidget.ActiveCamera;
+        var size = Window.Size;
+        var width = size.X > 0 ? size.X : 1280;
+        var height = size.Y > 0 ? size.Y : 720;
+        var looks = lookProperty is null ? new object?[] { null } : new object?[] { "Flat", "Shaded" };
+        var results = new List<object>();
+        var perSite = new List<(string Name, int X, int Z, double Share, int Ground, List<Dictionary<string, object>> Blocks, Dictionary<string, string> MapShots)>();
+
+        // First the map's pictures, before the game's camera is touched: the large map over each site, zoomed in as
+        // far as it goes (4 pixels a block), flat and shaded.
+        foreach (var site in sites)
+        {
+            phase = "colorcheck map " + site.Name;
+            var ground = Top(site.X, site.Z);
+            Teleport(new Vector3(site.X + 0.5f, ground + 70f, site.Z + 0.5f));
+            foreach (var x in Seconds(6)) yield return x;
+            var blocks = new List<Dictionary<string, object>>();
+            for (var z = site.Z - half; z < site.Z + half; z++)
+            {
+                for (var x = site.X - half; x < site.X + half; x++)
+                {
+                    var top = Top(x, z);
+                    var hidden = false;
+                    for (var nz = -1; nz <= 1 && !hidden; nz++)
+                    for (var nx = -1; nx <= 1 && !hidden; nx++)
+                        hidden = Top(x + nx, z + nz) > top;
+                    var c = TileCoordinate.FromWorld(x, z);
+                    var mapped = Store.GetOrLoad(c.TileX, c.TileZ).TryGetTerrainPixel(c.LocalX, c.LocalZ, out var pixel) && pixel.Color.A > 0;
+                    blocks.Add(new Dictionary<string, object>
+                    {
+                        ["x"] = x, ["z"] = z, ["top"] = top, ["content"] = Content(x, z), ["hidden"] = hidden, ["mapped"] = mapped,
+                        ["mapColor"] = mapped ? new[] { (int)pixel.Color.R, pixel.Color.G, pixel.Color.B } : Array.Empty<int>(),
+                    });
+                }
+            }
+
+            var mapShots = new Dictionary<string, string>();
+            foreach (var lookName in looks)
+            {
+                var key = lookName as string ?? "default";
+                if (lookName is not null) lookProperty!.SetValue(settings, Enum.Parse(lookProperty.PropertyType, (string)lookName));
+                var dialog = OpenLargeMap(new Vector2(site.X, site.Z));
+                var mapSettings = FieldOrNull(dialog, "_settings")!;
+                mapSettings.GetType().GetProperty("LargeMapBlocksPerPixel")!.SetValue(mapSettings, 0.25f);
+                foreach (var x in Seconds(2)) yield return x;
+                dialog.GetType().GetMethod("ResetToWorld")!.Invoke(dialog, [new System.Numerics.Vector2(site.X, site.Z)]);
+                foreach (var x in Seconds(10)) yield return x;
+                var surface = Field<MapSurfaceWidget>(dialog, "_surface");
+                var transform = surface.Transform;
+                foreach (var b in blocks)
+                {
+                    var local = transform.WorldToScreen(new System.Numerics.Vector2((int)b["x"] + 0.5f, (int)b["z"] + 0.5f));
+                    var at = surface.WidgetToScreen(new Vector2(local.X, local.Y));
+                    b["map_" + key] = new[] { Finite(at.X), Finite(at.Y) };
+                }
+
+                SettingsManager.ShowGuiInScreenshots = true;
+                SettingsManager.ShowLogoInScreenshots = false;
+                var shot = $"color_{site.Name}_map_{key.ToLowerInvariant()}.png";
+                ScreenCaptureManager.Capture(width, height, shot);
+                mapShots[key] = shot;
+                yield return true;
+                CloseLargeMap();
+                foreach (var x in Seconds(1)) yield return x;
+            }
+
+            perSite.Add((site.Name, site.X, site.Z, site.Share, ground, blocks, mapShots));
+        }
+
+        // Then the game's pictures: straight down from 40 blocks above each site, the camera's up pointing to -Z, no GUI.
+        foreach (var site in perSite)
+        {
+            phase = "colorcheck game " + site.Name;
+            var cameraHeight = site.Ground + 40f;
+            Teleport(new Vector3(site.X + 0.5f, cameraHeight + 30f, site.Z + 0.5f));
+            foreach (var x in Seconds(6)) yield return x;
+            var camera = gameWidget.FindCamera<FixedCamera>();
+            gameWidget.ActiveCamera = camera;
+            camera.SetupPerspectiveCamera(new Vector3(site.X + 0.5f, cameraHeight, site.Z + 0.5f), new Vector3(0f, -1f, 0f), new Vector3(0f, 0f, -1f));
+            foreach (var x in Seconds(3)) yield return x;
+            foreach (var b in site.Blocks)
+            {
+                var x = (int)b["x"];
+                var z = (int)b["z"];
+                var top = (int)b["top"];
+                var screen = camera.WorldToScreen(new Vector3(x + 0.5f, top + 1f, z + 0.5f), Matrix.Identity);
+                var corner = camera.WorldToScreen(new Vector3(x + 1f, top + 1f, z + 1f), Matrix.Identity);
+                b["game"] = new[] { Finite(screen.X), Finite(screen.Y), Finite(MathF.Abs(corner.X - screen.X) * 2f) };
+            }
+
+            SettingsManager.ShowGuiInScreenshots = false;
+            SettingsManager.ShowLogoInScreenshots = false;
+            var gameShot = $"color_{site.Name}_game.png";
+            ScreenCaptureManager.Capture(width, height, gameShot);
+            yield return true;
+            gameWidget.ActiveCamera = previousCamera;
+            foreach (var x in Seconds(1)) yield return x;
+            results.Add(new { site.Name, site.X, site.Z, site.Share, ground = site.Ground, gameShot, mapShots = site.MapShots, blocks = site.Blocks });
+        }
+
+        if (lookProperty is not null) lookProperty.SetValue(settings, Enum.Parse(lookProperty.PropertyType, "Shaded"));
+        metrics["colorcheck"] = new { width, height, sites = results };
+        Check(results.Count >= 3, $"colorcheck found {results.Count} sites");
+    }
+
+    /// <summary>A screen coordinate for the result file: JSON has no infinity, so a point that does not project is -1.</summary>
+    static float Finite(float value) => float.IsFinite(value) ? MathF.Round(value, 1) : -1f;
 
     // ---- shared ----------------------------------------------------------------------------
 

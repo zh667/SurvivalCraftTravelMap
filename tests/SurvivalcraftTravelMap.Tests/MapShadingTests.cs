@@ -57,10 +57,31 @@ public sealed class MapShadingTests
     public void Flat_look_and_pixels_without_relief_use_the_plain_grade()
     {
         var flat = new MapPaint(MapLook.Flat, 1f, NightTint.Day, 0f);
-        var expected = MapColorGrade.Apply(Stone, TerrainHeightShading.Neutral, 1f, NightTint.Day);
+        var expected = MapColorMatch.Correct(MapColorGrade.Apply(Stone, TerrainHeightShading.Neutral, 1f, NightTint.Day), MapLook.Flat, MapColorMatch.Kind.Ground);
 
         Assert.Equal(expected, MapShading.Paint(Pixel(sun: 0), Stone, flat));
         Assert.Equal(expected, MapShading.Paint(new MapTerrainPixel(Stone, TerrainHeightShading.Neutral), Stone, Day));
+    }
+
+    [Fact]
+    public void Colours_are_brought_to_the_games_saturation_and_water_greyer_still()
+    {
+        // The game's grass is far less saturated than the map's was (colorcheck, 2026-12-07).
+        var grass = new Rgba32(78, 160, 30, 255);
+        static float Saturation(Rgba32 c) => (Math.Max(c.R, Math.Max(c.G, c.B)) - Math.Min(c.R, Math.Min(c.G, c.B))) / (float)Math.Max(c.R, Math.Max(c.G, c.B));
+
+        var flat = MapColorMatch.Correct(grass, MapLook.Flat, MapColorMatch.Kind.Ground);
+        var shaded = MapColorMatch.Correct(grass, MapLook.Shaded, MapColorMatch.Kind.Ground);
+        var water = MapColorMatch.Correct(grass, MapLook.Flat, MapColorMatch.Kind.Water);
+        Assert.True(Saturation(flat) < Saturation(grass));
+        Assert.True(Saturation(shaded) < Saturation(flat));
+        Assert.True(Saturation(water) < Saturation(flat));
+        // Leaves keep more of their colour than grass.
+        Assert.True(Saturation(MapColorMatch.Correct(grass, MapLook.Shaded, MapColorMatch.Kind.Leaves)) > Saturation(shaded));
+
+        // Greys only get the brightness; transparent stays transparent.
+        Assert.Equal(new Rgba32(91, 91, 91, 255), MapColorMatch.Correct(new Rgba32(100, 100, 100, 255), MapLook.Flat, MapColorMatch.Kind.Ground));
+        Assert.Equal(default, MapColorMatch.Correct(default, MapLook.Shaded, MapColorMatch.Kind.Ground));
     }
 
     [Fact]
