@@ -49,7 +49,8 @@ internal sealed class MapDetailPainter
     private MapTerrainPixel[] _pixels = [];
     private bool[] _found = [];
     private int[] _heights = [];
-    private int _side;
+    private int _sideX;
+    private int _sideZ;
     private int _maximumHeight;
 
     /// <summary>
@@ -67,28 +68,46 @@ internal sealed class MapDetailPainter
         MapSeason season,
         Rgba32[] target,
         int targetStart,
+        int stride) =>
+        Paint(session, worldX, worldZ, blocks, blocks, texelsPerBlock, paint, season, target, targetStart, stride);
+
+    /// <summary>As above for <paramref name="blocksX"/> x <paramref name="blocksZ"/> blocks (the oblique view's tops).</summary>
+    public void Paint(
+        IExploredMapReadSession session,
+        int worldX,
+        int worldZ,
+        int blocksX,
+        int blocksZ,
+        int texelsPerBlock,
+        in MapPaint paint,
+        MapSeason season,
+        Rgba32[] target,
+        int targetStart,
         int stride)
     {
         // The core and its ring are read whole; the reach toward the sun (+X, +Z) only when some
         // block in the core has a shadow edge to draw.
-        var side = Ring + blocks + Reach;
-        if (_side != side)
+        var sideX = Ring + blocksX + Reach;
+        var sideZ = Ring + blocksZ + Reach;
+        if (_sideX * _sideZ < sideX * sideZ)
         {
-            _side = side;
-            _pixels = new MapTerrainPixel[side * side];
-            _found = new bool[side * side];
-            _heights = new int[side * side];
+            _pixels = new MapTerrainPixel[sideX * sideZ];
+            _found = new bool[sideX * sideZ];
+            _heights = new int[sideX * sideZ];
         }
 
-        Array.Fill(_heights, Unknown);
-        Array.Clear(_found);
+        _sideX = sideX;
+        _sideZ = sideZ;
+        _heights.AsSpan(0, sideX * sideZ).Fill(Unknown);
+        _found.AsSpan(0, sideX * sideZ).Clear();
         var originX = worldX - Ring;
         var originZ = worldZ - Ring;
-        var inner = blocks + (2 * Ring);
+        var innerX = blocksX + (2 * Ring);
+        var innerZ = blocksZ + (2 * Ring);
         _maximumHeight = Unknown;
-        for (var gz = 0; gz < inner; gz++)
+        for (var gz = 0; gz < innerZ; gz++)
         {
-            for (var gx = 0; gx < inner; gx++)
+            for (var gx = 0; gx < innerX; gx++)
             {
                 Read(session, originX, originZ, gx, gz);
             }
@@ -98,13 +117,13 @@ internal sealed class MapDetailPainter
         var n = texelsPerBlock;
         var grain = MapTopPatterns.Strength;
         var outlineStrength = n >= 4 ? Outline : Outline / 2f;
-        for (var bz = 0; bz < blocks; bz++)
+        for (var bz = 0; bz < blocksZ; bz++)
         {
-            for (var bx = 0; bx < blocks; bx++)
+            for (var bx = 0; bx < blocksX; bx++)
             {
                 var gx = bx + Ring;
                 var gz = bz + Ring;
-                var index = (gz * side) + gx;
+                var index = (gz * sideX) + gx;
                 var blockStart = targetStart + (bz * n * stride) + (bx * n);
                 if (!_found[index])
                 {
@@ -163,7 +182,7 @@ internal sealed class MapDetailPainter
 
                 if (shadowEdge && !reachRead)
                 {
-                    ReadReach(session, originX, originZ, inner);
+                    ReadReach(session, originX, originZ, innerX, innerZ);
                     reachRead = true;
                 }
 
@@ -192,7 +211,7 @@ internal sealed class MapDetailPainter
 
     private void Read(IExploredMapReadSession session, int originX, int originZ, int gx, int gz)
     {
-        var index = (gz * _side) + gx;
+        var index = (gz * _sideX) + gx;
         if (session.TryGetExploredTerrainPixel(originX + gx, originZ + gz, out var pixel))
         {
             _pixels[index] = pixel;
@@ -206,13 +225,13 @@ internal sealed class MapDetailPainter
     }
 
     /// <summary>Reads the heights toward the sun, past the core and its ring.</summary>
-    private void ReadReach(IExploredMapReadSession session, int originX, int originZ, int inner)
+    private void ReadReach(IExploredMapReadSession session, int originX, int originZ, int innerX, int innerZ)
     {
-        for (var gz = 0; gz < _side; gz++)
+        for (var gz = 0; gz < _sideZ; gz++)
         {
-            for (var gx = 0; gx < _side; gx++)
+            for (var gx = 0; gx < _sideX; gx++)
             {
-                if (gx >= inner || gz >= inner)
+                if (gx >= innerX || gz >= innerZ)
                 {
                     Read(session, originX, originZ, gx, gz);
                 }
@@ -221,7 +240,7 @@ internal sealed class MapDetailPainter
     }
 
     private int HeightAt(int gx, int gz) =>
-        (uint)gx < (uint)_side && (uint)gz < (uint)_side ? _heights[(gz * _side) + gx] : Unknown;
+        (uint)gx < (uint)_sideX && (uint)gz < (uint)_sideZ ? _heights[(gz * _sideX) + gx] : Unknown;
 
     private bool Higher(int gx, int gz, int height)
     {
@@ -252,9 +271,9 @@ internal sealed class MapDetailPainter
             {
                 var x = gx + dx;
                 var z = gz + dz;
-                if ((dx != 0 || dz != 0) && (uint)x < (uint)_side && (uint)z < (uint)_side)
+                if ((dx != 0 || dz != 0) && (uint)x < (uint)_sideX && (uint)z < (uint)_sideZ)
                 {
-                    var index = (z * _side) + x;
+                    var index = (z * _sideX) + x;
                     if (_found[index] && _pixels[index].Relief.IsKnown && _pixels[index].Relief.Sun != sun)
                     {
                         return true;
@@ -283,12 +302,12 @@ internal sealed class MapDetailPainter
 
             var cx = (int)MathF.Floor(x + (SunDx * travelled));
             var cz = (int)MathF.Floor(z + (SunDz * travelled));
-            if ((uint)cx >= (uint)_side || (uint)cz >= (uint)_side)
+            if ((uint)cx >= (uint)_sideX || (uint)cz >= (uint)_sideZ)
             {
                 return recorded;
             }
 
-            var other = _heights[(cz * _side) + cx];
+            var other = _heights[(cz * _sideX) + cx];
             if (other != Unknown && other + 1 > rayY)
             {
                 return 0f;

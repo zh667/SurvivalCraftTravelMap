@@ -709,6 +709,15 @@ public sealed class TravelMapComponent : Component, IUpdateable
                 sides.Remove(tinted);
             }
 
+            // So do leaves outside the palette (poplar's, a mod's): the sampler tints their tops.
+            foreach (var content in sides.Keys.ToList())
+            {
+                if ((uint)content < (uint)BlocksManager.Blocks.Length && BlocksManager.Blocks[content] is LeavesBlock)
+                {
+                    sides.Remove(content);
+                }
+            }
+
             if (sides.TryGetValue(DirtContent, out var dirt))
             {
                 sides[GrassContent] = dirt;

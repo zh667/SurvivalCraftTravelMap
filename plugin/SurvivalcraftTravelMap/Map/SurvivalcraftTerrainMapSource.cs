@@ -22,7 +22,31 @@ public sealed class SurvivalcraftTerrainMapSource(SubsystemTerrain terrain) : IT
     internal static bool IsSurfaceReadable(TerrainChunkState state) =>
         state >= TerrainChunkState.InvalidPropagatedLight;
 
-    public int GetTopHeight(int x, int z) => _terrain.Terrain.GetTopHeight(x, z);
+    public int GetTopHeight(int x, int z) => TopHeight(x, z);
+
+    /// <summary>
+    /// The column's top as the map sees it: the game's, below any ivy hanging there. Ivy hangs from a
+    /// crown's edge down a trunk, often over open air; taken as the top, the column stood solid from
+    /// the vine to the ground, the grey bars of the oblique view (isolated run, 2026-12-07: 500 of
+    /// them in one forest). It is a thin vine, so the map draws the ground under it.
+    /// </summary>
+    private int TopHeight(int x, int z)
+    {
+        var top = _terrain.Terrain.GetTopHeight(x, z);
+        var y = top;
+        while (y > 0 && top - y < MaximumIvyDrop && IsIvyOrAir(_terrain.Terrain.GetCellContents(x, y, z)))
+        {
+            y--;
+        }
+
+        return y == top || IsIvyOrAir(_terrain.Terrain.GetCellContents(x, y, z)) ? top : y;
+    }
+
+    private const int MaximumIvyDrop = 48;
+
+    private static bool IsIvyOrAir(int content) =>
+        content == 0
+        || ((uint)content < (uint)BlocksManager.Blocks.Length && BlocksManager.Blocks[content] is IvyBlock);
 
     public int GetContent(int x, int y, int z) => _terrain.Terrain.GetCellContents(x, y, z);
 
@@ -102,7 +126,7 @@ public sealed class SurvivalcraftTerrainMapSource(SubsystemTerrain terrain) : IT
             return false;
         }
 
-        var topHeight = _terrain.Terrain.GetTopHeight(x, z);
+        var topHeight = TopHeight(x, z);
         var content = _terrain.Terrain.GetCellContents(x, topHeight, z);
         height = IsCrossPlant(content) ? Math.Max(0, topHeight - 1) : topHeight;
         return true;
@@ -111,6 +135,10 @@ public sealed class SurvivalcraftTerrainMapSource(SubsystemTerrain terrain) : IT
     public bool IsFoliage(int content) =>
         (uint)content < (uint)BlocksManager.Blocks.Length
         && BlocksManager.Blocks[content] is LeavesBlock;
+
+    public bool IsTreeTrunk(int content) =>
+        (uint)content < (uint)BlocksManager.Blocks.Length
+        && BlocksManager.Blocks[content] is WoodBlock;
 
     public bool TryGetSurfaceColumn(int x, int z, out int height, out int emittedLight)
     {
@@ -122,7 +150,7 @@ public sealed class SurvivalcraftTerrainMapSource(SubsystemTerrain terrain) : IT
             return false;
         }
 
-        var topHeight = _terrain.Terrain.GetTopHeight(x, z);
+        var topHeight = TopHeight(x, z);
         var value = _terrain.Terrain.GetCellValue(x, topHeight, z);
         var content = Terrain.ExtractContents(value);
         height = IsCrossPlant(content) ? Math.Max(0, topHeight - 1) : topHeight;
@@ -162,6 +190,10 @@ public sealed class SurvivalcraftTerrainMapSource(SubsystemTerrain terrain) : IT
                 break;
             case 256:
                 gameColor = BlockColorsMap.MimosaLeaves.Lookup(temperature, humidity);
+                break;
+            case 263:
+                // Poplar leaves (1.9.3+): not in the bundled palette; their texture is grey, tinted in game.
+                gameColor = BlockColorsMap.PoplarLeaves.Lookup(temperature, humidity);
                 break;
             default:
                 color = default;

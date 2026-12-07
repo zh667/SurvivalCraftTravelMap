@@ -72,6 +72,15 @@ public interface ITerrainMapSource
     /// <summary>Whether a block is a tree crown (leaves), which the oblique view draws floating over the ground.</summary>
     bool IsFoliage(int content) => false;
 
+    /// <summary>Whether <see cref="TryGetEnvironmentColor"/> knows a colour map for the block.</summary>
+    bool HasEnvironmentColor(int content) => TryGetEnvironmentColor(content, 0, 0, out _);
+
+    /// <summary>
+    /// Whether a block is a tree's wood (a trunk or a branch log). Under a crown it is part of the tree,
+    /// not the ground: a crown over its trunk was drawn as a solid pillar down to the ground.
+    /// </summary>
+    bool IsTreeTrunk(int content) => false;
+
     /// <summary>Whether a cell is open space a crown can hang over (air, plants, snow layers).</summary>
     bool IsOpenUnderFoliage(int x, int y, int z) => IsPassableCell(x, y, z);
 
@@ -132,7 +141,7 @@ public sealed class TerrainMapSampler
                 throw new InvalidDataException($"Terrain content {content} is invalid.");
             }
 
-            return UnlistedBlockColor(content);
+            return UnlistedBlockColor(content, x, y, z);
         }
 
         if (!pixel.NeedChangeWithEnvironment)
@@ -238,7 +247,7 @@ public sealed class TerrainMapSampler
             sample = sample with { WaterDepth = (byte)depth, Content = _terrain.GetContent(x, y, z) };
         }
 
-        else if (_terrain.IsFoliage(content))
+        else if (_terrain.IsFoliage(content) || (_terrain.IsTreeTrunk(content) && HasFoliageBeside(x, topHeight, z)))
         {
             sample = sample with { Ground = FindGroundUnderFoliage(x, z, topHeight) };
         }
@@ -247,15 +256,37 @@ public sealed class TerrainMapSampler
     }
 
     /// <summary>
-    /// The ground under a tree crown: down through the leaves, then through open space, to the first
-    /// solid block; -1 when the leaves rest on the ground (no open space) or it lies too far down.
+    /// The ground under a tree crown: down through the leaves and the tree's wood, then through open
+    /// space, to the first solid block. -1 when the leaves rest on the ground (a bush: no open space and
+    /// no trunk) or it lies too far down.
+    /// <para>
+    /// The wood matters: a crown over its trunk or a branch, about one crown column in five in an
+    /// isolated run's forests (2026-12-07), stopped at the wood and was drawn as a solid pillar 9 to 17
+    /// blocks tall, the grey bars of the 2.9.1 oblique view. Under a trunk, the ground is where it stands.
+    /// </para>
     /// </summary>
     private int FindGroundUnderFoliage(int x, int z, int top)
     {
         var y = top;
-        while (y > 0 && top - y < MaximumCrownDepth && _terrain.IsFoliage(_terrain.GetContent(x, y, z)))
+        var wood = false;
+        while (y > 0 && top - y < MaximumTreeDepth)
         {
+            var content = _terrain.GetContent(x, y, z);
+            if (_terrain.IsTreeTrunk(content))
+            {
+                wood = true;
+            }
+            else if (!_terrain.IsFoliage(content))
+            {
+                break;
+            }
+
             y--;
+        }
+
+        if (top - y >= MaximumTreeDepth)
+        {
+            return -1;
         }
 
         var open = 0;
@@ -265,10 +296,22 @@ public sealed class TerrainMapSampler
             open++;
         }
 
-        return open == 0 || open >= MaximumOpenUnderCrown ? -1 : y;
+        return (open == 0 && !wood) || open >= MaximumOpenUnderCrown ? -1 : y;
     }
 
-    private const int MaximumCrownDepth = 12;
+    /// <summary>A log at the top is a tree's (its trunk above the crown) when leaves grow beside it.</summary>
+    private bool HasFoliageBeside(int x, int y, int z) =>
+        _terrain.IsFoliage(_terrain.GetContent(x - 1, y, z))
+        || _terrain.IsFoliage(_terrain.GetContent(x + 1, y, z))
+        || _terrain.IsFoliage(_terrain.GetContent(x, y, z - 1))
+        || _terrain.IsFoliage(_terrain.GetContent(x, y, z + 1))
+        || _terrain.IsFoliage(_terrain.GetContent(x - 1, y - 1, z))
+        || _terrain.IsFoliage(_terrain.GetContent(x + 1, y - 1, z))
+        || _terrain.IsFoliage(_terrain.GetContent(x, y - 1, z - 1))
+        || _terrain.IsFoliage(_terrain.GetContent(x, y - 1, z + 1));
+
+    /// <summary>How far down through leaves and trunk the ground is looked for (tall spruces stand about 20).</summary>
+    private const int MaximumTreeDepth = 32;
     private const int MaximumOpenUnderCrown = 32;
 
     private const int MaximumWaterDepth = 63;
@@ -344,7 +387,7 @@ public sealed class TerrainMapSampler
             // A missing optional palette entry must not make the whole 16x16 terrain
             // chunk disappear, so give every future positive ID a stable opaque color.
             return new TerrainSample(
-                UnlistedBlockColor(content),
+                UnlistedBlockColor(content, x, topHeight, z),
                 isCrossPlant ? Math.Max(0, topHeight - 1) : topHeight,
                 isCrossPlant,
                 0,
@@ -596,8 +639,37 @@ public sealed class TerrainMapSampler
         (byte)(left.B * right.B / 255),
         (byte)(left.A * right.A / 255));
 
-    private Rgba32 UnlistedBlockColor(int content) =>
-        _terrain.TryGetBlockTextureColor(content, out var color) ? color : CreateGeneratedColor(content);
+    /// <summary>
+    /// A block outside the bundled palette: its texture's colour, tinted as the game tints it where it
+    /// has a colour map. Leaf textures are grey and only green in game (poplar crowns stood as grey
+    /// pillars in the 2.9.1 oblique view); leaves without a map of their own take the oak's.
+    /// </summary>
+    private Rgba32 UnlistedBlockColor(int content, int x, int y, int z)
+    {
+        if (!_terrain.TryGetBlockTextureColor(content, out var color))
+        {
+            return CreateGeneratedColor(content);
+        }
+
+        var foliage = _terrain.IsFoliage(content);
+        var temperature = 0;
+        var humidity = 0;
+        if (foliage || _terrain.HasEnvironmentColor(content))
+        {
+            temperature = _terrain.GetSeasonalTemperature(x, z) + GetTemperatureAdjustmentAtHeight(y);
+            humidity = _terrain.GetSeasonalHumidity(x, z);
+        }
+
+        if (_terrain.TryGetEnvironmentColor(content, temperature, humidity, out var tint)
+            || (foliage && _terrain.TryGetEnvironmentColor(OakLeavesContent, temperature, humidity, out tint)))
+        {
+            return Multiply(tint, color);
+        }
+
+        return color;
+    }
+
+    private const int OakLeavesContent = 12;
 
     private static Rgba32 CreateGeneratedColor(int content)
     {

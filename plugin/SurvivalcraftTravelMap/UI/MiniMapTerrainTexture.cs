@@ -467,9 +467,9 @@ internal sealed class MiniMapTerrainTextureModel
         var neededSpan = ViewportExtent(viewport)
             * transform.BlocksPerPixel
             * _options.DomainMarginFactor;
-        // Detail only where it is drawn — the light-and-shade look seen from above — and no finer
-        // than the screen shows it: a block gets at most as many texels as it is pixels across.
-        var detail = look == MapLook.Shaded && !_oblique
+        // Detail only where it is drawn — the light-and-shade look, from above or oblique — and no
+        // finer than the screen shows it: a block gets at most as many texels as it is pixels across.
+        var detail = look is MapLook.Shaded or MapLook.Oblique
             ? Math.Min(_options.DetailTexelsPerBlock, (int)MathF.Floor(1f / transform.BlocksPerPixel))
             : 1;
         var (texelShift, textureSize) = ChooseResolution(neededSpan, detail);
@@ -1430,6 +1430,12 @@ internal sealed class MiniMapTerrainTextureModel
 
     private void FillCellOblique(IExploredMapReadSession session, int cellX, int cellZ, int columnStep)
     {
+        if (_texelShift < 0)
+        {
+            FillCellObliqueFine(session, cellX, cellZ, detailed: columnStep == 1);
+            return;
+        }
+
         var size = _textureSize;
         var texelBlocks = 1 << Math.Max(0, _texelShift);
         var aggregate = texelBlocks > 1 ? session as IExploredMapAggregateReadSession : null;
@@ -1481,6 +1487,157 @@ internal sealed class MiniMapTerrainTextureModel
                 });
         }
     }
+
+    /// <summary>One picture cell of an oblique column: which face of which block it shows, and where on it.</summary>
+    private struct ObliqueTexel
+    {
+        public ObliqueProjection.Face Face;
+        public int Z;
+        public float Offset;
+        public MapTerrainPixel Pixel;
+    }
+
+    private ObliqueTexel[] _obliqueTexels = [];
+    private Rgba32[] _obliqueTops = [];
+
+    /// <summary>
+    /// Paints a cell of the oblique view whose texels are smaller than a block. Each block column is
+    /// swept once (<see cref="ObliqueProjection.SweepColumnFine"/>); the tops seen take their texels from
+    /// the same detailed picture the view from above draws (<see cref="MapDetailPainter"/>: corners,
+    /// outlines, shadows, grain), painted for just the blocks whose tops show; south faces are drawn a
+    /// block at a time, each a little darker toward its foot, so a cliff reads as stacked blocks.
+    /// <paramref name="detailed"/> false (the provisional pass) paints each face one colour.
+    /// </summary>
+    private void FillCellObliqueFine(IExploredMapReadSession session, int cellX, int cellZ, bool detailed)
+    {
+        var size = _textureSize;
+        var n = 1 << -_texelShift;
+        var count = _cellTexels;
+        var blocks = count / n;
+        var paint = _fillPaint with { Strength = _bakedShadingStrength };
+        var season = _fillSeason;
+        var startTexelX = cellX * count;
+        var startTexelZ = cellZ * count;
+        var cellWorldX = _originX + ToBlocks(startTexelX, _texelShift);
+        var cellPlaneZ = _originZ + ToBlocks(startTexelZ, _texelShift);
+        for (var z = 0; z < count; z++)
+        {
+            Array.Clear(_pixels, ((startTexelZ + z) * size) + startTexelX, count);
+        }
+
+        // Tops from as far south and north as the sweep reads, with the painter's ring and reach.
+        var rise = (long)Math.Ceiling(ObliqueProjection.Slope * ObliqueProjection.MaximumRise) + 2;
+        var drop = (long)Math.Ceiling(ObliqueProjection.Slope * ObliqueProjection.MaximumDrop) + 2;
+        if (!IsWorldInRange(cellWorldX - MapDetailPainter.Ring, cellPlaneZ - rise - MapDetailPainter.Ring)
+            || cellWorldX + blocks + MapDetailPainter.Reach > int.MaxValue
+            || cellPlaneZ + blocks + drop + MapDetailPainter.Reach > int.MaxValue)
+        {
+            return;
+        }
+
+        if (_obliqueTexels.Length < count * blocks)
+        {
+            _obliqueTexels = new ObliqueTexel[count * blocks];
+        }
+
+        var texels = _obliqueTexels;
+        Array.Clear(texels, 0, count * blocks);
+        ObliqueProjection.ColumnReader read = (int x, int z, out MapTerrainPixel pixel) => session.TryGetExploredTerrainPixel(x, z, out pixel);
+        var column = 0;
+        var topMin = int.MaxValue;
+        var topMax = int.MinValue;
+        ObliqueProjection.FineEmit emit = (int index, ObliqueProjection.Face face, int z, in MapTerrainPixel pixel, float offset) =>
+        {
+            ref var texel = ref texels[(column * count) + index];
+            texel.Face = face;
+            texel.Z = z;
+            texel.Offset = offset;
+            texel.Pixel = pixel;
+            if (face == ObliqueProjection.Face.Top)
+            {
+                topMin = Math.Min(topMin, z);
+                topMax = Math.Max(topMax, z);
+            }
+        };
+        for (column = 0; column < blocks; column++)
+        {
+            ObliqueProjection.SweepColumnFine((int)(cellWorldX + column), cellPlaneZ, 1.0 / n, count, read, emit);
+        }
+
+        // The tops seen, painted as the view from above paints them, a block's texels in its square.
+        var topStride = blocks * n;
+        var topRows = detailed && topMin <= topMax ? topMax - topMin + 1 : 0;
+        if (topRows > 0)
+        {
+            if (_obliqueTops.Length < topStride * topRows * n)
+            {
+                _obliqueTops = new Rgba32[topStride * topRows * n];
+            }
+
+            _detailPainter ??= new MapDetailPainter();
+            _detailPainter.Paint(session, (int)cellWorldX, topMin, blocks, topRows, n, paint, season, _obliqueTops, 0, topStride);
+        }
+
+        var painter = Painter;
+        var sidePainter = SidePainter;
+        var floorPainter = FloorPainter;
+        var pixels = _pixels;
+        for (column = 0; column < blocks; column++)
+        {
+            for (var index = 0; index < count; index++)
+            {
+                ref var texel = ref texels[(column * count) + index];
+                if (texel.Face == ObliqueProjection.Face.None)
+                {
+                    continue;
+                }
+
+                var row = ((startTexelZ + index) * size) + startTexelX + (column * n);
+                if (texel.Face == ObliqueProjection.Face.Top && topRows > 0)
+                {
+                    var tz = Math.Clamp((int)(texel.Offset * n), 0, n - 1);
+                    var source = ((((texel.Z - topMin) * n) + tz) * topStride) + (column * n);
+                    _obliqueTops.AsSpan(source, n).CopyTo(pixels.AsSpan(row, n));
+                    continue;
+                }
+
+                var color = SeasonalTerrainColor.Resolve(texel.Pixel.Color, texel.Pixel.Season, season);
+                var painted = texel.Face switch
+                {
+                    ObliqueProjection.Face.Top => painter(texel.Pixel, color, paint),
+                    ObliqueProjection.Face.Side => sidePainter(texel.Pixel, color, paint),
+                    _ => floorPainter(texel.Pixel, color, paint),
+                };
+                if (detailed && texel.Face == ObliqueProjection.Face.Side)
+                {
+                    painted = MapTopPatterns.Apply(painted, SideShade(texel.Offset, n));
+                }
+
+                pixels.AsSpan(row, n).Fill(painted);
+            }
+        }
+    }
+
+    /// <summary>How much darker a south face is <paramref name="offset"/> (plane units, negative) below its top edge.</summary>
+    internal static float SideShade(float offset, int texelsPerBlock)
+    {
+        var depth = -offset / ObliqueProjection.Slope;
+        var within = depth - MathF.Floor(depth);
+        var shade = 1f - (SideFootShade * within);
+        // Four texels a block are enough to draw the seam under each block.
+        if (texelsPerBlock >= 4 && within >= 1f - (1f / (texelsPerBlock * ObliqueProjection.Slope)))
+        {
+            shade *= SideSeamShade;
+        }
+
+        return shade;
+    }
+
+    /// <summary>A south face's foot against its top, per block.</summary>
+    private const float SideFootShade = 0.12f;
+
+    /// <summary>The seam between one block's south face and the next one down.</summary>
+    private const float SideSeamShade = 0.86f;
 
     private void FillCellCoarse(IExploredMapReadSession session, int cellX, int cellZ)
     {

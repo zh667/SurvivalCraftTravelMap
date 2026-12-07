@@ -423,6 +423,35 @@ public sealed class TerrainMapSamplerTests
     }
 
     [Fact]
+    public void Leaves_outside_the_palette_are_tinted_as_the_game_tints_them()
+    {
+        // Poplar leaves (263) have their own colour map; a mod's leaves (301) take the oak's; a mod's
+        // stone (302) keeps its texture colour.
+        var source = new FakeTerrainMapSource(topHeight: 64, defaultContent: 263)
+        {
+            EnvironmentColor = (content, _, _) => content switch
+            {
+                263 => new Rgba32(100, 200, 100, 255),
+                12 => new Rgba32(50, 150, 50, 255),
+                _ => null,
+            },
+        };
+        source.FoliageContents.UnionWith([263, 301]);
+        foreach (var content in new[] { 263, 301, 302 })
+        {
+            source.TextureColors[content] = new Rgba32(128, 128, 128, 255);
+        }
+
+        var sampler = new TerrainMapSampler(source, CreatePixelData());
+
+        Assert.Equal(new Rgba32(50, 100, 50, 255), sampler.Sample(5, 5));
+        source.SetContent(6, 64, 6, 301);
+        Assert.Equal(new Rgba32(25, 75, 25, 255), sampler.Sample(6, 6));
+        source.SetContent(7, 64, 7, 302);
+        Assert.Equal(new Rgba32(128, 128, 128, 255), sampler.Sample(7, 7));
+    }
+
+    [Fact]
     public void Palette_blocks_ignore_texture_colours()
     {
         var source = new FakeTerrainMapSource(topHeight: 64, defaultContent: 7);
@@ -775,6 +804,14 @@ internal sealed class FakeTerrainMapSource(
     }
 
     public bool IsCrossPlant(int content) => CrossPlantContents.Contains(content);
+
+    internal HashSet<int> FoliageContents { get; } = [];
+
+    internal HashSet<int> TrunkContents { get; } = [];
+
+    public bool IsFoliage(int content) => FoliageContents.Contains(content);
+
+    public bool IsTreeTrunk(int content) => TrunkContents.Contains(content);
 
     /// <summary>The relief's view of the terrain around a chunk: the same heights, without logging reads.</summary>
     public bool TryGetSurfaceColumn(int x, int z, out int height, out int emittedLight)

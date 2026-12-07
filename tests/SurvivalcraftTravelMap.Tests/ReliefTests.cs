@@ -152,6 +152,64 @@ public sealed class ReliefTests
     }
 
     [Fact]
+    public void Crowns_record_the_ground_under_them_through_their_trunk_but_bushes_and_log_walls_do_not()
+    {
+        const int Leaves = 12;
+        const int Log = 9;
+        const int Dirt = 2;
+        var source = new FakeTerrainMapSource(topHeight: 64, defaultContent: Dirt);
+        source.FoliageContents.Add(Leaves);
+        source.TrunkContents.Add(Log);
+        for (var z = 0; z < Size; z++)
+        {
+            for (var x = 0; x < Size; x++)
+            {
+                for (var y = 65; y < 80; y++)
+                {
+                    source.SetContent(x, y, z, 0);
+                }
+            }
+        }
+
+        void Column(int x, int z, params int[] fromGroundUp)
+        {
+            for (var i = 0; i < fromGroundUp.Length; i++)
+            {
+                source.SetContent(x, 65 + i, z, fromGroundUp[i]);
+            }
+
+            source.SetTopHeight(x, z, 64 + fromGroundUp.Length);
+        }
+
+        Column(1, 1, Log, Log, Log, Leaves, Leaves, Leaves);      // a crown over its trunk
+        Column(3, 3, 0, 0, 0, 0, Leaves, Leaves);                 // a crown over open ground
+        Column(5, 5, Leaves, Leaves);                             // a bush on the ground
+        Column(7, 7, Log, Log, Log, Log, Log, Log);               // a trunk above its crown...
+        source.SetContent(8, 70, 7, Leaves);                      // ...with leaves beside it
+        Column(9, 9, Log, Log, Log, Log, Log, Log);               // a log wall: no leaves
+        Column(11, 11, Leaves, 0, Log, Leaves);                   // a branch over a low leaf
+
+        var sampler = new TerrainMapSampler(source, TerrainMapSamplerTests.CreatePixelData());
+        var relief = new MapRelief[Size * Size];
+        Assert.True(sampler.TrySampleChunk(
+            new TerrainChunkCoordinate(0, 0),
+            new Rgba32[Size * Size],
+            new byte[Size * Size],
+            new byte[Size * Size],
+            relief));
+
+        MapRelief At(int x, int z) => relief[(z * Size) + x];
+        Assert.Equal(64, At(1, 1).GroundHeight);
+        Assert.Equal(70, At(1, 1).Height);
+        Assert.Equal(64, At(3, 3).GroundHeight);
+        Assert.False(At(5, 5).HasGroundBelow);
+        Assert.Equal(64, At(7, 7).GroundHeight);
+        Assert.False(At(9, 9).HasGroundBelow);
+        Assert.Equal(65, At(11, 11).GroundHeight);
+        Assert.False(At(14, 14).HasGroundBelow);
+    }
+
+    [Fact]
     public void Water_records_its_depth_and_the_floor_beneath()
     {
         var source = new FakeTerrainMapSource(topHeight: 64, defaultContent: 18);

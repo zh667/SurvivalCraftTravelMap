@@ -166,6 +166,50 @@ public sealed class MapDetailPainterTests
     }
 
     [Fact]
+    public void The_oblique_view_draws_tops_like_the_view_from_above_and_south_faces_a_block_at_a_time()
+    {
+        // Flat ground, a 2-block step east of x = 8 (an outline on block 7's east side), and a 3-block
+        // terrace north of z = 10 whose south face shows.
+        static int Height(int x, int z) => z >= 10 ? Ground + 3 : x >= 8 ? Ground + 2 : Ground;
+        var source = new Source((x, z) => Pixel(Height(x, z)));
+        var transform = new MapTransform(new Vector2(8f, 8f), 0.25f, new Vector2(200f, 150f), 0f);
+        var above = CreateModel(MapLook.Shaded);
+        var oblique = CreateModel(MapLook.Oblique);
+        oblique.ObliqueSource = static () => true;
+        foreach (var model in new[] { above, oblique })
+        {
+            for (var time = 0.0; time < 300.0 && (time == 0.0 || model.DirtyCellCount > 0); time += 1.0)
+            {
+                model.Update(source, transform, 1f, time);
+            }
+
+            Assert.Equal(0, model.DirtyCellCount);
+            Assert.Equal(4, model.TexelsPerBlock);
+        }
+
+        static Rgba32 At(MiniMapTerrainTextureModel model, float x, float planeZ) =>
+            model.Pixels[((int)MathF.Floor((planeZ - model.OriginZ) * 4) * model.TextureSize) + (int)MathF.Floor((x - model.OriginX) * 4)];
+        float Lift(int height) => ObliqueProjection.Slope * (height + 1 - ObliqueProjection.ReferenceHeight);
+
+        // A top is the same texels, moved up the picture by its height.
+        foreach (var (x, z) in new[] { (5.1f, 3.4f), (7.1f, 3.4f), (7.9f, 3.4f), (9.6f, 3.9f), (4.4f, 12.6f) })
+        {
+            Assert.Equal(At(above, x, z), At(oblique, x, z + Lift(Height((int)x, (int)z))));
+        }
+
+        // The terrace's south face: under its top edge, three blocks of side, each darker at its foot.
+        var edge = 10 + Lift(Ground + 3);
+        // (A texel shows what its centre does: these points sit well inside their texels' faces.)
+        var top = At(oblique, 4.4f, edge + 0.3f);
+        var high = At(oblique, 4.4f, edge - 0.2f);
+        var low = At(oblique, 4.4f, edge - (ObliqueProjection.Slope * 0.8f));
+        var next = At(oblique, 4.4f, edge - ObliqueProjection.Slope - 0.2f);
+        Assert.True(Brightness(high) < Brightness(top), $"{high} {top}");
+        Assert.True(Brightness(low) < Brightness(high), $"{low} {high}");
+        Assert.True(Brightness(low) < Brightness(next), $"{low} {next}");
+    }
+
+    [Fact]
     public void Switching_zoom_look_and_place_keeps_the_buffer_filling()
     {
         // The lab's sequence at a screen of 1536 x 760: shaded at 1/4, at 1/2, then flat 90 blocks away.

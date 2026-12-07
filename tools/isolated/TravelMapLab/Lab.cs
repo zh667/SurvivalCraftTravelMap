@@ -471,7 +471,7 @@ public class Lab : ModLoader
         var size = Window.Size;
         var width = size.X > 0 ? size.X : 1280;
         var height = size.Y > 0 ? size.Y : 720;
-        var looks = lookProperty is null ? new object?[] { null } : new object?[] { "Flat", "Shaded", "Shaded@0.5", "ShadedB", "ShadedB@0.5" };
+        var looks = lookProperty is null ? new object?[] { null } : new object?[] { "Flat", "Shaded", "Shaded@0.5", "ShadedB", "Oblique", "Oblique@0.5" };
 
         // Texture grain (step 3's option B) is a static of the map's; looked up by name so the lab
         // still runs against builds without it.
@@ -569,7 +569,11 @@ public class Lab : ModLoader
                 var transform = surface.Transform;
                 foreach (var b in blocks)
                 {
-                    var local = transform.WorldToScreen(new System.Numerics.Vector2((int)b["x"] + 0.5f, (int)b["z"] + 0.5f));
+                    // The oblique view draws a top up the picture by its height.
+                    var planeZ = spec[0].StartsWith("Oblique")
+                        ? SurvivalcraftTravelMap.Map.ObliqueProjection.PlaneZ((int)b["z"] + 0.5f, (int)b["top"] + 1)
+                        : (int)b["z"] + 0.5f;
+                    var local = transform.WorldToScreen(new System.Numerics.Vector2((int)b["x"] + 0.5f, planeZ));
                     var at = surface.WidgetToScreen(new Vector2(local.X, local.Y));
                     b["map_" + key] = new[] { Finite(at.X), Finite(at.Y) };
                 }

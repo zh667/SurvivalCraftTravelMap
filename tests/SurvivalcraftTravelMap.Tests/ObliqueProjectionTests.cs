@@ -29,6 +29,49 @@ public sealed class ObliqueProjectionTests
     }
 
     [Fact]
+    public void A_fine_sweep_gives_each_quarter_of_a_block_its_place_on_the_face()
+    {
+        // A 3-block step at z = 4 on ground at the reference height, swept a quarter block a cell.
+        var cells = new (ObliqueProjection.Face Face, int Z, float Offset)[40];
+        ObliqueProjection.SweepColumnFine(
+            0,
+            0,
+            0.25,
+            cells.Length,
+            (int _, int z, out MapTerrainPixel pixel) =>
+            {
+                pixel = Column(z >= 4 ? ObliqueProjection.ReferenceHeight + 2 : ObliqueProjection.ReferenceHeight - 1);
+                return true;
+            },
+            (int index, ObliqueProjection.Face face, int z, in MapTerrainPixel _, float offset) => cells[index] = (face, z, offset));
+
+        // Flat ground: four cells to a block, a quarter of the way further north each.
+        Assert.Equal((ObliqueProjection.Face.Top, 0, 0.125f), cells[0]);
+        Assert.Equal((ObliqueProjection.Face.Top, 0, 0.875f), cells[3]);
+        Assert.Equal((ObliqueProjection.Face.Top, 3, 0.375f), cells[13]);
+
+        // The step's south face, from z = 4 up to its top 3 blocks higher, then its top.
+        var topLower = 4 + (ObliqueProjection.Slope * 3);
+        for (var index = 16; index < cells.Length; index++)
+        {
+            var centre = (index + 0.5) * 0.25;
+            if (centre < topLower)
+            {
+                Assert.Equal(ObliqueProjection.Face.Side, cells[index].Face);
+                Assert.Equal(4, cells[index].Z);
+                Assert.Equal(centre - topLower, cells[index].Offset, 4);
+            }
+            else
+            {
+                Assert.Equal(ObliqueProjection.Face.Top, cells[index].Face);
+                var z = (int)Math.Floor(centre - (ObliqueProjection.Slope * 3));
+                Assert.Equal(z, cells[index].Z);
+                Assert.Equal(centre - (ObliqueProjection.Slope * 3) - z, cells[index].Offset, 4);
+            }
+        }
+    }
+
+    [Fact]
     public void Flat_ground_at_the_reference_height_stays_where_the_flat_map_draws_it()
     {
         var cells = Sweep(_ => Column(ObliqueProjection.ReferenceHeight - 1), 100, 10);
