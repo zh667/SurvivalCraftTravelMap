@@ -337,6 +337,41 @@ public class Lab : ModLoader
                     CloseLargeMap();
                     foreach (var x in Seconds(1)) yield return x;
                 }
+
+                // 2.9.1: a pinch from 1 to 0.25 blocks a pixel over 5 s (the detail fades in on the way,
+                // a repaint each quarter step), then how long the closest zoom takes to fill.
+                if (lookName as string == "Shaded" && label == "day")
+                {
+                    var dialog = OpenLargeMap(new Vector2(spawn.X, spawn.Z));
+                    var mapSettings = FieldOrNull(dialog, "_settings")!;
+                    var zoomProperty = mapSettings.GetType().GetProperty("LargeMapBlocksPerPixel")!;
+                    zoomProperty.SetValue(mapSettings, 1f);
+                    foreach (var x in Seconds(2)) yield return x;
+                    dialog.GetType().GetMethod("ResetToWorld")!.Invoke(dialog, [new System.Numerics.Vector2(spawn.X, spawn.Z)]);
+                    foreach (var x in Seconds(4)) yield return x;
+                    var surface = Field<MapSurfaceWidget>(dialog, "_surface");
+                    var modelField = typeof(MapSurfaceWidget).GetField("_terrainTextureModel", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                    int Dirty() => modelField.GetValue(surface) is { } m ? (int)m.GetType().GetProperty("DirtyCellCount", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(m)! : -1;
+                    frameLog = [];
+                    var began = Time.RealTime;
+                    while (Time.RealTime - began < 5.0)
+                    {
+                        var t = (float)((Time.RealTime - began) / 5.0);
+                        var zoomNow = 1f / (1f + (3f * t));
+                        zoomProperty.SetValue(mapSettings, zoomNow);
+                        yield return true;
+                    }
+
+                    zoomProperty.SetValue(mapSettings, 0.25f);
+                    metrics["zoomSweep_frames"] = Stats(frameLog);
+                    frameLog = [];
+                    var settledAt = Time.RealTime;
+                    while (Time.RealTime - settledAt < 20 && !(Dirty() == 0 && Time.RealTime - settledAt > 1.0)) yield return true;
+                    metrics["zoomSweep_fill"] = new { seconds = Math.Round(Time.RealTime - settledAt, 2), cellsLeft = Dirty(), frames = Stats(frameLog), zoom = surface.Transform.BlocksPerPixel };
+                    frameLog = null;
+                    CloseLargeMap();
+                    foreach (var x in Seconds(1)) yield return x;
+                }
             }
         }
 

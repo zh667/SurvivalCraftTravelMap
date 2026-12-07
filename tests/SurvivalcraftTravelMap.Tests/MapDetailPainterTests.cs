@@ -93,6 +93,46 @@ public sealed class MapDetailPainterTests
     }
 
     [Fact]
+    public void Detail_comes_in_gradually_from_none_to_whole()
+    {
+        Func<int, int, MapTerrainPixel?> step = (x, _) => Pixel(x >= 8 ? Ground + 2 : Ground);
+        Rgba32[] At(float amount)
+        {
+            var target = new Rgba32[Blocks * N * Blocks * N];
+            using var session = new Session(step);
+            new MapDetailPainter { Amount = amount }.Paint(session, 0, 0, Blocks, N, Shaded, default, target, 0, Blocks * N);
+            return target;
+        }
+
+        var none = At(0f);
+        var half = At(0.5f);
+        var whole = At(1f);
+
+        // None: the block beside the step is one plain colour, as one texel a block draws it.
+        var plain = MapShading.Paint(Pixel(Ground), Grass, Shaded);
+        Assert.Equal(plain, Texel(none, 7, 3, 3, 1));
+        Assert.Equal(plain, Texel(none, 7, 3, 0, 1));
+
+        // Half way the outline is between none and whole.
+        var outline = (Brightness(Texel(none, 7, 3, 3, 1)), Brightness(Texel(half, 7, 3, 3, 1)), Brightness(Texel(whole, 7, 3, 3, 1)));
+        Assert.True(outline.Item1 > outline.Item2 && outline.Item2 > outline.Item3, outline.ToString());
+    }
+
+    [Fact]
+    public void The_large_map_fades_detail_in_over_half_to_a_quarter_block_a_pixel_in_quarter_steps()
+    {
+        var large = new MiniMapTerrainTextureModel(MiniMapTerrainTextureOptions.ForLargeMap(LargeMapDetail.Standard));
+        Assert.Equal(0f, large.DetailAmount(0.5f));
+        Assert.Equal(0.5f, large.DetailAmount(0.375f));
+        Assert.Equal(0.25f, large.DetailAmount(0.45f));
+        Assert.Equal(1f, large.DetailAmount(0.25f));
+        Assert.Equal(1f, large.DetailAmount(0.2f));
+
+        // The mini map's closest zoom is 0.5: its detail stays whole there.
+        Assert.Equal(1f, new MiniMapTerrainTextureModel(MiniMapTerrainTextureOptions.MiniMap).DetailAmount(0.5f));
+    }
+
+    [Fact]
     public void A_one_block_step_shades_the_corner_without_an_outline()
     {
         var texels = Paint((x, _) => Pixel(x >= 8 ? Ground + 1 : Ground));

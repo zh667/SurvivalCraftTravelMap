@@ -48,6 +48,13 @@ internal sealed class MapDetailPainter
 
     private MapTerrainPixel[] _pixels = [];
     private bool[] _found = [];
+
+    /// <summary>
+    /// How much of the detail is drawn, 0..1: corner shading, outlines, sharp shadow edges and grain
+    /// all scale with it, so zooming in brings them in gradually (the user asked, 2026-12-07,
+    /// after they had appeared all at once at 0.5). 0 paints each block as the plain look does.
+    /// </summary>
+    public float Amount { get; set; } = 1f;
     private int[] _heights = [];
     private int _sideX;
     private int _sideZ;
@@ -115,8 +122,9 @@ internal sealed class MapDetailPainter
 
         var reachRead = false;
         var n = texelsPerBlock;
-        var grain = MapTopPatterns.Strength;
-        var outlineStrength = n >= 4 ? Outline : Outline / 2f;
+        var amount = Math.Clamp(Amount, 0f, 1f);
+        var grain = MapTopPatterns.Strength * amount;
+        var outlineStrength = (n >= 4 ? Outline : Outline / 2f) * amount;
         for (var bz = 0; bz < blocksZ; bz++)
         {
             for (var bx = 0; bx < blocksX; bx++)
@@ -154,8 +162,12 @@ internal sealed class MapDetailPainter
                 var outlineW = Rise(gx - 1, gz, height) >= OutlineRise;
                 var outlineE = Rise(gx + 1, gz, height) >= OutlineRise;
                 var bakedSun = relief.Sun / 255f;
-                var shadowEdge = IsShadowEdge(gx, gz, relief.Sun);
-                var occluded = nw < 1f || ne < 1f || sw < 1f || se < 1f;
+                var shadowEdge = amount > 0f && IsShadowEdge(gx, gz, relief.Sun);
+                var occluded = amount > 0f && (nw < 1f || ne < 1f || sw < 1f || se < 1f);
+                if (amount <= 0f)
+                {
+                    outlineN = outlineS = outlineW = outlineE = false;
+                }
 
                 // The texture's grain, on dry tops only: under water the recorded block is the floor.
                 var pattern = relief.WaterDepth == 0 && MapTopPatterns.TryGet(relief.Content, out var found) ? found : null;
@@ -193,8 +205,8 @@ internal sealed class MapDetailPainter
                     for (var tx = 0; tx < n; tx++)
                     {
                         var fx = (tx + 0.5f) / n;
-                        var ao = Bilinear(nw, ne, sw, se, fx, fz);
-                        var sun = shadowEdge ? SunAt(gx + fx, gz + fz, height, bakedSun) : bakedSun;
+                        var ao = 1f + ((Bilinear(nw, ne, sw, se, fx, fz) - 1f) * amount);
+                        var sun = shadowEdge ? bakedSun + ((SunAt(gx + fx, gz + fz, height, bakedSun) - bakedSun) * amount) : bakedSun;
                         var edge = 1f;
                         if ((tz == 0 && outlineN) || (tz == n - 1 && outlineS) || (tx == 0 && outlineW) || (tx == n - 1 && outlineE))
                         {

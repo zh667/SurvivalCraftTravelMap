@@ -66,6 +66,11 @@ internal sealed record MiniMapTerrainTextureOptions
             // same view, so the detailed buffer may grow past the plain one.
             DetailTexelsPerBlock = MiniMapTerrainTextureModel.MaxDetailTexelsPerBlock,
             DetailMaxTextureSize = detailTextureSize,
+
+            // Pinch zoom crosses 0.5 on the way in: the detail comes in over 0.5..0.25 rather
+            // than all at once there (the user asked, 2026-12-07).
+            DetailFadeStartBlocksPerPixel = 0.5f,
+            DetailFullBlocksPerPixel = 0.25f,
             RefillTexelBudgetPerFrame = refillBudget,
             ResetRefillTexelBudget = refillBudget * 2,
             RefillTimeBudgetSeconds = refillSeconds,
@@ -108,6 +113,14 @@ internal sealed record MiniMapTerrainTextureOptions
 
     /// <summary>Upper bound for the buffer's side while it holds more than one texel per block; 0 for <see cref="MaxTextureSize"/>.</summary>
     public int DetailMaxTextureSize { get; init; }
+
+    /// <summary>
+    /// Zoom (blocks per pixel) at which the detail starts to show, and where it is whole: between
+    /// them corner shading, outlines and shadow edges fade in. Equal (the default) for no fade.
+    /// </summary>
+    public float DetailFadeStartBlocksPerPixel { get; init; } = 0.5f;
+
+    public float DetailFullBlocksPerPixel { get; init; } = 0.5f;
 
     public int RefillTexelBudgetPerFrame { get; init; } =
         MiniMapTerrainTextureModel.RefillTexelBudgetPerFrame;
@@ -248,6 +261,7 @@ internal sealed class MiniMapTerrainTextureModel
     // The season a fill batch paints with. Written on the render thread only while no batch is in
     // flight, so a background batch always sees one consistent value.
     private MapSeason _fillSeason;
+    private float _fillDetail = 1f;
 
     // The look the painted cells were painted for, and the paint fills use.
     private MapLook _paintedLook = MapLook.Flat;
@@ -480,6 +494,15 @@ internal sealed class MiniMapTerrainTextureModel
             ? Math.Min(_options.DetailTexelsPerBlock, (int)MathF.Floor(1f / transform.BlocksPerPixel))
             : 1;
         var (texelShift, textureSize) = ChooseResolution(neededSpan, detail);
+
+        // How much of that detail shows: it comes in over the options' fade, in quarter steps
+        // (each step repaints in the background, keeping the picture on screen meanwhile).
+        var detailAmount = detail >= 2 ? DetailAmount(transform.BlocksPerPixel) : _fillDetail;
+        if (detailAmount != _fillDetail)
+        {
+            _fillDetail = detailAmount;
+            MarkPaintedCellsForRepaint();
+        }
         var versionSource = source as IExploredMapTileVersionSource;
 
         // A resolution change is urgent only when the current domain has stopped covering the
@@ -1422,6 +1445,7 @@ internal sealed class MiniMapTerrainTextureModel
         }
 
         _detailPainter ??= new MapDetailPainter();
+        _detailPainter.Amount = _fillDetail;
         _detailPainter.Paint(
             session,
             (int)cellWorldX,
@@ -1433,6 +1457,20 @@ internal sealed class MiniMapTerrainTextureModel
             _pixels,
             (startTexelZ * size) + startTexelX,
             size);
+    }
+
+    /// <summary>How much of the detail shows at a zoom, 0..1 in quarter steps (see the options' fade).</summary>
+    internal float DetailAmount(float blocksPerPixel)
+    {
+        var start = _options.DetailFadeStartBlocksPerPixel;
+        var full = _options.DetailFullBlocksPerPixel;
+        if (!(start > full) || !float.IsFinite(blocksPerPixel))
+        {
+            return 1f;
+        }
+
+        var amount = Math.Clamp((start - blocksPerPixel) / (start - full), 0f, 1f);
+        return MathF.Round(amount * 4f) / 4f;
     }
 
     private void FillCellOblique(IExploredMapReadSession session, int cellX, int cellZ, int columnStep)
@@ -1582,6 +1620,7 @@ internal sealed class MiniMapTerrainTextureModel
             }
 
             _detailPainter ??= new MapDetailPainter();
+            _detailPainter.Amount = _fillDetail;
             _detailPainter.Paint(session, (int)cellWorldX, topMin, blocks, topRows, n, paint, season, _obliqueTops, 0, topStride);
         }
 
