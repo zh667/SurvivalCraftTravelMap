@@ -423,6 +423,28 @@ public sealed class MiniMapTerrainTextureTests
         Assert.True(model.SpanBlocksZ >= 1_000);
     }
 
+    [Fact]
+    public void A_phone_holds_about_half_the_texels_for_texels_up_to_two_screen_pixels()
+    {
+        // The user, 2026-12-07: the phone's large map took some 60 MB at 1.41 pixels a texel.
+        var transform = new MapTransform(Vector2.Zero, 4f, new Vector2(600f, 300f));
+        MiniMapTerrainTextureModel Model(bool phone)
+        {
+            var model = CreateLargeMapModel(options: MiniMapTerrainTextureOptions.ForLargeMap(LargeMapDetail.Standard, phone));
+            model.ScreenPixelsPerUnit = 2.4f;
+            model.Update(new TexturePixelSource(), transform, 0f, 0.0);
+            return model;
+        }
+
+        var computer = Model(phone: false);
+        var phone = Model(phone: true);
+        var ratio = (phone.TextureSize * (double)phone.TextureHeight) / (computer.TextureSize * (double)computer.TextureHeight);
+        Assert.InRange(ratio, 0.4, 0.65);
+        Assert.InRange(phone.ScreenPixelsPerTexel(4f), 1f, 2f);
+        Assert.True(computer.ScreenPixelsPerTexel(4f) <= 1.41f);
+        Assert.True(phone.SpanBlocks >= 2_400 && phone.SpanBlocksZ >= 1_200);
+    }
+
     [Theory]
     [InlineData(1.6f, 0f, true)]
     [InlineData(1.5f, 0f, true)]

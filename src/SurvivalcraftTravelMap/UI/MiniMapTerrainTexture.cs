@@ -42,7 +42,21 @@ internal sealed record MiniMapTerrainTextureOptions
     {
         MatchScreenPixels = true,
         MaxTexelCount = 1_024 * 1_024,
+        MaxScreenPixelsPerTexel = ScreenPixelsPerTexelCap(OperatingSystem.IsAndroid()),
     };
+
+    /// <summary>The most screen pixels one texel may cover on a computer: never visibly blocky.</summary>
+    public const float ComputerMaxScreenPixelsPerTexel = 1.41f;
+
+    /// <summary>
+    /// The same on a phone: about half the texels, and so half the memory (the buffer is kept twice
+    /// on the CPU and once on the GPU), for a texel no wider than two of its dense screen's pixels
+    /// (the user, 2026-12-07).
+    /// </summary>
+    public const float PhoneMaxScreenPixelsPerTexel = 2f;
+
+    public static float ScreenPixelsPerTexelCap(bool phone) =>
+        phone ? PhoneMaxScreenPixelsPerTexel : ComputerMaxScreenPixelsPerTexel;
 
     /// <summary>
     /// Sizing for the full-screen large map. The buffer is deliberately much larger than the mini
@@ -58,7 +72,11 @@ internal sealed record MiniMapTerrainTextureOptions
     /// frame. The texel budgets stay on as a ceiling for the cold case.
     /// </para>
     /// </summary>
-    public static MiniMapTerrainTextureOptions ForLargeMap(LargeMapDetail detail)
+    public static MiniMapTerrainTextureOptions ForLargeMap(LargeMapDetail detail) =>
+        ForLargeMap(detail, OperatingSystem.IsAndroid());
+
+    /// <summary><see cref="ForLargeMap(LargeMapDetail)"/> for a phone or a computer.</summary>
+    public static MiniMapTerrainTextureOptions ForLargeMap(LargeMapDetail detail, bool phone)
     {
         // The texel budget is what each tier may hold (4 bytes a texel, kept twice on the CPU and
         // once on the GPU): enough for texels no bigger than 1.41 screen pixels on a 1080p screen
@@ -75,6 +93,7 @@ internal sealed record MiniMapTerrainTextureOptions
             MaxTextureSize = maxTextureSize,
             MatchScreenPixels = true,
             MaxTexelCount = texelCount,
+            MaxScreenPixelsPerTexel = ScreenPixelsPerTexelCap(phone),
 
             // Zoomed in far enough, a block is drawn several texels across with its corners,
             // outlines and shadow edges (MapDetailPainter) — which takes a bigger buffer for the
@@ -153,7 +172,7 @@ internal sealed record MiniMapTerrainTextureOptions
     public bool MatchScreenPixels { get; init; }
 
     /// <summary>With <see cref="MatchScreenPixels"/>: the largest a texel may show, in screen pixels.</summary>
-    public float MaxScreenPixelsPerTexel { get; init; } = 1.41f;
+    public float MaxScreenPixelsPerTexel { get; init; } = ComputerMaxScreenPixelsPerTexel;
 
     /// <summary>
     /// With <see cref="MatchScreenPixels"/>: most texels the buffer may hold; a viewport that would
