@@ -490,7 +490,9 @@ internal sealed class MiniMapTerrainTextureModel
             * _options.DomainMarginFactor;
         // Detail only where it is drawn — the light-and-shade look, from above or oblique — and no
         // finer than the screen shows it: a block gets at most as many texels as it is pixels across.
-        var detail = look is MapLook.Shaded or MapLook.Oblique
+        // The detailed fill paints the terrain (MapDetailPainter), so layers painted otherwise (the
+        // night glow) never take it.
+        var detail = look is MapLook.Shaded or MapLook.Oblique && Painter == MapShading.Paint
             ? Math.Min(_options.DetailTexelsPerBlock, (int)MathF.Floor(1f / transform.BlocksPerPixel))
             : 1;
         var (texelShift, textureSize) = ChooseResolution(neededSpan, detail);

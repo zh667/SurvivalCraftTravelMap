@@ -195,6 +195,24 @@ public sealed class MapDetailPainterTests
     }
 
     [Fact]
+    public void The_night_glow_layer_never_takes_the_detailed_fill()
+    {
+        // The detailed fill paints the terrain; on the glow layer, added over the map at night, it
+        // washed the close zoom out (isolated sun run, 2026-12-07). Without torches the layer stays empty.
+        var model = CreateModel(MapLook.Shaded);
+        model.Painter = MapShading.Glow;
+        var source = new Source((_, _) => Pixel(Ground));
+        var transform = new MapTransform(default, 0.25f, new Vector2(200f, 150f), 0f);
+        for (var time = 0.0; time < 300.0 && (time == 0.0 || model.DirtyCellCount > 0); time += 1.0)
+        {
+            model.Update(source, transform, 1f, time);
+        }
+
+        Assert.Equal(1, model.TexelsPerBlock);
+        Assert.All(model.Pixels, texel => Assert.Equal(default, texel));
+    }
+
+    [Fact]
     public void The_flat_look_keeps_a_texel_per_block()
     {
         var model = CreateModel(MapLook.Flat);

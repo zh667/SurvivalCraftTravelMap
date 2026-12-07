@@ -858,9 +858,14 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
             return;
         }
 
+        // Never the detailed fill (texels smaller than a block): that one paints the terrain itself,
+        // not the glow, and added over the map at night it washed the close zoom out to cream
+        // (isolated sun run, 2026-12-07).
         _glowTextureModel ??= new MiniMapTerrainTextureModel(_terrainTextureOptions with
         {
             MaxTextureSize = Math.Min(GlowTextureSize, _terrainTextureOptions.MaxTextureSize),
+            DetailTexelsPerBlock = 1,
+            DetailMaxTextureSize = 0,
         })
         {
             LookSource = () => _settings.MapLook,
