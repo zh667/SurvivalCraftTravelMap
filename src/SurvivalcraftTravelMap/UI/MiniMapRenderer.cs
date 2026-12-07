@@ -1720,14 +1720,38 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
             CoordinateTextScale * _settings.MapTextScale);
     }
 
+    private (string Text, float Scale, float Width, float Result) _fittedText = (string.Empty, 0f, 0f, 1f);
+
     /// <summary>
-    /// The text size setting made smaller where the line would run past <paramref name="width"/>
-    /// (about 8 pixels a character at scale 1, as the round map's check estimates).
+    /// The text size setting made smaller where the line, measured in the map's font, would run past
+    /// <paramref name="width"/> (cut off at 1.4 on a 160 minimap, isolated run 2026-12-07). The last
+    /// answer is kept: the line changes only when the player crosses a block.
     /// </summary>
-    private static float FitTextScale(string text, float scale, float width)
+    private float FitTextScale(string text, float scale, float width)
     {
-        var estimated = MathF.Max(1f, text.Length * 8f * scale);
-        return scale * MathF.Min(1f, MathF.Max(1f, width) / estimated);
+        if (ReferenceEquals(text, _fittedText.Text) && scale == _fittedText.Scale && width == _fittedText.Width)
+        {
+            return _fittedText.Result;
+        }
+
+        float measured;
+        try
+        {
+            measured = _font.MeasureText(text, new Engine.Vector2(scale), Engine.Vector2.Zero).X;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            measured = float.NaN;
+        }
+
+        if (!float.IsFinite(measured) || measured <= 0f)
+        {
+            measured = text.Length * 11.5f * scale;   // Pericles: about 11 units a character at scale 1
+        }
+
+        var result = scale * MathF.Min(1f, MathF.Max(1f, width) / MathF.Max(1f, measured));
+        _fittedText = (text, scale, width, result);
+        return result;
     }
 
     private float GetBottomOverlayHeight()

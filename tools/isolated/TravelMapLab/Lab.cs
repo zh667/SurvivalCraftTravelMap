@@ -220,6 +220,8 @@ public class Lab : ModLoader
             settings.WaypointLabelMode = on ? 1 : 0;
         }
 
+        // Look straight ahead (the multiplayer edition starts looking at the ground), so the world pictures show points.
+        data.ComponentPlayer.ComponentLocomotion.LookAngles = Vector2.Zero;
         AllNew(false);
         phase = "frames off";
         foreach (var x in Seconds(2)) yield return x;
