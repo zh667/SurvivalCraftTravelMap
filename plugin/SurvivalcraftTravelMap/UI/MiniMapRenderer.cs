@@ -2013,11 +2013,28 @@ public sealed class MiniMapRenderer : MapSurfaceWidget
             return;
         }
 
-        // Open the large map on a tap/click that lands on the mini map. Use the game's computed
-        // Tap/Click gestures together with HitTestGlobal — the same path ClickableWidget/buttons
-        // use — so a tap registers reliably on mobile, where raw TouchLocations are not delivered
-        // here as a clean tap.
-        if ((Input.Tap ?? Input.Click?.Start) is { } activationPoint
+        // A long press with a finger (the game's Hold gesture, held still at least
+        // MiniMapTouchTapState.LongPressSeconds: the plugin runtime's own hold starts at 0.25 s)
+        // enlarges or shrinks the mini map. By position, not HitTestGlobal: on the plugin runtime
+        // another HUD widget lies over the map there (isolated run, 2026-12-07). Only with a finger
+        // on the map: a mouse hold here is mining, with a hidden cursor that happens to rest over it.
+        // Cleared, so its release is not a click.
+        if (Input.Hold is { } held
+            && Input.HoldTime >= MiniMapTouchTapState.LongPressSeconds
+            && ContainsScreenPoint(held)
+            && IsFingerOnMap())
+        {
+            TouchEnlarged = !TouchEnlarged;
+            Input.Clear();
+            return;
+        }
+
+        // Open the large map on a click that lands on the mini map. Use the game's computed Click
+        // gesture together with HitTestGlobal — the same path ClickableWidget/buttons use — so a tap
+        // registers reliably on mobile, where raw TouchLocations are not delivered here as a clean
+        // tap. The release (Click), not the press (Tap, which the game reports the moment a finger
+        // lands): a press that turns into a long press must not open the map (2.9.1).
+        if (Input.Click?.Start is { } activationPoint
             && HitTestGlobal(activationPoint) == this)
         {
             var tapLocalEngine = ScreenToWidget(activationPoint);
@@ -2090,6 +2107,25 @@ public sealed class MiniMapRenderer : MapSurfaceWidget
         }
     }
 
+    private bool IsFingerOnMap()
+    {
+        foreach (var touch in Input.TouchLocations)
+        {
+            if (touch.State != TouchLocationState.Released && ContainsScreenPoint(touch.Position))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private bool ContainsScreenPoint(Vector2 point)
+    {
+        var local = ScreenToWidget(point);
+        return ContainsLocalPoint(new NVector2(local.X, local.Y));
+    }
+
     private bool HandleTouchActivation()
     {
         var consumed = false;
@@ -2115,7 +2151,8 @@ public sealed class MiniMapRenderer : MapSurfaceWidget
             consumed |= update.Consumed;
             if (update.LongPress)
             {
-                TouchEnlarged = !TouchEnlarged;
+                // The game's Hold gesture above does the enlarging; here a long press only keeps its
+                // release from opening the map.
                 continue;
             }
 

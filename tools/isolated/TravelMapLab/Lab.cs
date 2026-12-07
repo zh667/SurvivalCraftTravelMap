@@ -323,6 +323,46 @@ public class Lab : ModLoader
         foreach (var x in Seconds(1)) yield return x;
         Check(!miniMap.IsEnlarged, "minimap back to its size");
 
+        // The same with fingers, through the engine's touch list: a tap opens the large map, a long press enlarges
+        // the minimap (and its release opens nothing), a second long press shrinks it.
+        bool LargeMapOpen() => DialogsManager.Dialogs.Contains(Field<Dialog>(Map, "_largeMapDialog"));
+        Vector2 MapCenter() => miniMap.WidgetToScreen(miniMap.ActualSize / 2f);
+        var touchLog = new List<string>();
+        metrics["minimapTouches"] = touchLog;
+        Press(70, MapCenter());
+        yield return true; yield return true; yield return true;
+        Release(70, MapCenter());
+        foreach (var x in Seconds(0.5)) yield return x;
+        touchLog.Add($"tap: largeMap {LargeMapOpen()} enlarged {miniMap.TouchEnlarged}");
+        Check(LargeMapOpen() && !miniMap.TouchEnlarged, "a tap on the minimap opens the large map");
+        CloseLargeMap();
+        foreach (var x in Seconds(0.5)) yield return x;
+        for (var round = 0; round < 2; round++)
+        {
+            var at = MapCenter();
+            Press(71 + round, at);
+            var frame = 0;
+            foreach (var x in Seconds(0.9, () =>
+            {
+                if (round == 0 && frame++ % 6 == 0)
+                {
+                    var input = miniMap.Input;
+                    var engineTouches = string.Join(",", Engine.Input.Touch.TouchLocations.Select(t => $"{t.Id}:{t.State}"));
+                    var widgetTouches = string.Join(",", input.TouchLocations.Select(t => $"{t.Id}:{t.State}"));
+                    touchLog.Add($"t{Time.FrameStartTime:0.00} hold {input.Hold?.ToString() ?? "-"} holdTime {input.HoldTime:0.00} press {input.Press?.ToString() ?? "-"} engine [{engineTouches}] widget [{widgetTouches}] device {input.Devices} enlarged {miniMap.TouchEnlarged} hit {miniMap.HitTestGlobal(at) == miniMap} mouseVisible {Engine.Input.Mouse.IsMouseVisible}");
+                }
+            })) yield return x;
+            var whileHeld = miniMap.TouchEnlarged;
+            Release(71 + round, at);
+            foreach (var x in Seconds(0.6)) yield return x;
+            touchLog.Add($"long press {round + 1}: enlarged while held {whileHeld}, after {miniMap.TouchEnlarged}, size {miniMap.EffectiveSize}, largeMap {LargeMapOpen()}");
+            Check(miniMap.TouchEnlarged == (round == 0) && whileHeld == (round == 0) && !LargeMapOpen(),
+                $"long press {round + 1} {(round == 0 ? "enlarges" : "shrinks")} the minimap without opening the large map");
+            if (round == 0) Shot("settings_minimap_longpress");
+        }
+
+        metrics["minimapTouches"] = touchLog;
+
         // Large map: grid, spawn house, coloured points with names; frames with the grid on and off.
         var dialog = OpenLargeMap(new Vector2(ground.X, ground.Z));
         var mapSettings = FieldOrNull(dialog, "_settings")!;
