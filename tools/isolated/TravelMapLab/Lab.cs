@@ -146,6 +146,7 @@ public class Lab : ModLoader
                 "settings" => SettingsBatch(),
                 "sun" => SunMode(),
                 "zoom" => ZoomMode(),
+                "sleep" => SleepMode(),
                 _ => Season(),
             }).GetEnumerator();
             if (!script.MoveNext())
@@ -168,6 +169,141 @@ public class Lab : ModLoader
     }
 
     // ---- zoom: how much the same land changes from one zoom to the next (against Diorama, where it hardly does) ----
+
+    /// <summary>
+    /// The user, 2026-12-07: the map flickers while the player sleeps (shadows not following the
+    /// sun). Asleep, the game runs 20 updates a frame and the day races by; this logs the minimap's
+    /// state every frame through a night's sleep and takes a picture every two seconds.
+    /// </summary>
+    static IEnumerable<bool> SleepMode()
+    {
+        foreach (var x in EnterWorld(Summer)) yield return x;
+        NoteDataRoot();
+        var settings = Field<TravelMapSettings>(Map, "_settings");
+        settings.UseDayNightTint = true;
+        settings.MapLook = MapLook.Shaded;
+        typeof(TravelMapSettings).GetProperty("ShadowsFollowSun")?.SetValue(settings, false);
+        var spawn = data.ComponentPlayer.ComponentBody.Position;
+        for (var dz = -1; dz <= 1; dz++)
+        {
+            for (var dx = -1; dx <= 1; dx++)
+            {
+                phase = $"explore {dx},{dz}";
+                Teleport(new Vector3(spawn.X + (dx * 64), 120f, spawn.Z + (dz * 64)));
+                foreach (var x in Seconds(3)) yield return x;
+            }
+        }
+
+        Teleport(new Vector3(spawn.X, 120f, spawn.Z));
+        foreach (var x in Seconds(4)) yield return x;
+
+        // In bed on the ground: a fall or a splash would wake the player.
+        var groundTerrain = GameManager.Project.FindSubsystem<SubsystemTerrain>(true).Terrain;
+        Teleport(new Vector3(spawn.X, groundTerrain.GetTopHeight((int)MathF.Floor(spawn.X), (int)MathF.Floor(spawn.Z)) + 1.2f, spawn.Z));
+        foreach (var x in Seconds(3)) yield return x;
+        var info = GameManager.Project.FindSubsystem<SubsystemGameInfo>(true);
+        info.WorldSettings.TimeOfDayMode = TimeOfDayMode.Changing;
+        var clock = GameManager.Project.FindSubsystem<SubsystemTimeOfDay>(true);
+        var versionType = typeof(TileStoreMapPixelSource).Assembly.GetType("SurvivalcraftTravelMap.UI.IExploredMapTileVersionSource")!;
+        var source = typeof(TravelMapComponent).GetProperty("SurfacePixelSource", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(Map);
+        long Version() => source is null ? -1 : (long)versionType.GetProperty("MutationVersion")!.GetValue(source)!;
+        var baker = FieldOrNull(Map, "_reliefBaker");
+        int Baking() => baker?.GetType().GetProperty("PendingCount")?.GetValue(baker) is int n ? n : -1;
+        var updates = GameManager.Project.FindSubsystem<SubsystemUpdate>(true);
+        pinnedTime = 0.66f;
+        foreach (var x in Seconds(1)) yield return x;
+        pinnedTime = null;
+
+        var miniMap = Field<MiniMapRenderer>(Map, "_miniMap");
+        var flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        var modelField = typeof(MapSurfaceWidget).GetField("_terrainTextureModel", flags)!;
+        var textureField = typeof(MapSurfaceWidget).GetField("_terrainTexture", flags);
+        var glowField = typeof(MapSurfaceWidget).GetField("_glowTextureModel", flags);
+        var brightness = typeof(TravelMapComponent).GetMethod("GetMapBrightness", flags);
+        int Prop(object? o, string n) => o?.GetType().GetProperty(n, flags)?.GetValue(o) is int v ? v : -1;
+        float FProp(object? o, string n) => o?.GetType().GetProperty(n, flags)?.GetValue(o) is float v ? v : float.NaN;
+        var sleep = data.ComponentPlayer.ComponentSleep;
+        var sleepFactor = sleep.GetType().GetProperty("SleepFactor");
+        sleep.GetType().GetMethod("Sleep")!.Invoke(sleep, [true]);
+        var log = new List<object>();
+        var shots = new List<string>();
+        var started = Time.RealTime;
+        var last = started;
+        var nextShot = started + 37;
+        var shot = 0;
+        var wakes = 0;
+        object? lastTexture = null;
+        var textureChanges = 0;
+        frameLog = [];
+        phase = "sleep";
+        while (Time.RealTime - started < 50)
+        {
+            var model = modelField.GetValue(miniMap);
+            var texture = textureField?.GetValue(miniMap);
+            if (!ReferenceEquals(texture, lastTexture)) { textureChanges++; lastTexture = texture; }
+            var glow = glowField?.GetValue(miniMap);
+            long sum = 0;
+            if (model?.GetType().GetProperty("Pixels")?.GetValue(model) is SurvivalcraftTravelMap.Map.Rgba32[] pixels)
+            {
+                for (var i = 0; i < pixels.Length; i += 5)
+                {
+                    var c = pixels[i];
+                    sum = (sum * 31) + c.R + (c.G << 8) + (c.B << 16) + (c.A << 24);
+                }
+            }
+
+            log.Add(new
+            {
+                pixelSum = sum,
+                version = Version(),
+                baking = Baking(),
+                t = Math.Round(Time.RealTime - started, 3),
+                frameMs = Math.Round((Time.RealTime - last) * 1000, 1),
+                tod = Math.Round(clock.TimeOfDay, 4),
+                upf = updates.UpdatesPerFrame,
+                asleep = sleep.IsSleeping,
+                sleepFactor = sleepFactor?.GetValue(sleep) is float f ? Math.Round(f, 2) : -1,
+                visible = miniMap.IsVisible,
+                brightness = brightness?.Invoke(Map, null) is float b ? Math.Round(b, 3) : -1,
+                rotation = Math.Round(miniMap.Transform.RotationRadians, 4),
+                bpp = Math.Round(miniMap.Transform.BlocksPerPixel, 3),
+                size = Prop(model, "TextureSize"),
+                height = Prop(model, "TextureHeight"),
+                texel = Prop(model, "TexelBlocks"),
+                perBlock = Prop(model, "TexelsPerBlock"),
+                dirty = Prop(model, "DirtyCellCount"),
+                empty = Prop(model, "EmptyCellCount"),
+                screenPerUnit = Math.Round(FProp(model, "ScreenPixelsPerUnit"), 3),
+                glowSize = Prop(glow, "TextureSize"),
+                glowDirty = Prop(glow, "DirtyCellCount"),
+                textureChanges,
+            });
+            last = Time.RealTime;
+            // No pictures while asleep (a capture repaints the minimap: the lab's own doing), three after.
+            if (!sleep.IsSleeping && Time.RealTime >= nextShot && !Phone && shot < 3)
+            {
+                var name = $"sleep_{shot++:00}";
+                Shot(name);
+                shots.Add(name);
+                nextShot = Time.RealTime + 2;
+            }
+
+            // Kept asleep for 35 s (the game wakes a creative player at once in the morning), then awake.
+            if (!sleep.IsSleeping && Time.RealTime - started < 35)
+            {
+                sleep.GetType().GetMethod("Sleep")!.Invoke(sleep, [true]);
+                wakes++;
+            }
+
+            yield return true;
+        }
+
+        frameLog = null;
+        metrics["sleepLog"] = log;
+        metrics["sleepShots"] = shots;
+        metrics["sleepWakes"] = wakes;
+        Check(log.Count > 100, $"logged {log.Count} frames asleep");
+    }
 
     static IEnumerable<bool> ZoomMode()
     {
@@ -778,6 +914,17 @@ public class Lab : ModLoader
                 for (var dx = -2; dx <= 2; dx++)
                     terrain.ChangeCell(sx + dx, y, sz + dz, 0);
         var below = new Vector3(sx + 0.5f, gy - 21.95f, sz + 0.5f);
+
+        // Off by default (the user, 2026-12-07; the default itself is a unit test, a test copy may
+        // keep an earlier run's settings): underground the maps then stay on the surface.
+        settings.AutoCaveView = false;
+        Teleport(below);
+        foreach (var x in Seconds(1.5)) yield return x;
+        metrics["caveAuto_offIn"] = Mode();
+        Check(Mode() == "Surface", $"with it off the maps stay on the surface underground ({Mode()})");
+        Teleport(new Vector3(sx + 0.5f, gy + 1.5f, sz + 0.5f));
+        foreach (var x in Seconds(1.5)) yield return x;
+        settings.AutoCaveView = true;
         Teleport(below);
         foreach (var x in Seconds(1.5)) yield return x;
         metrics["caveAuto_in"] = Mode();

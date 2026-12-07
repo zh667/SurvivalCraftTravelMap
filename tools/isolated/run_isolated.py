@@ -178,7 +178,7 @@ def snapshot_user_data():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--mode', choices=['season', 'touch', 'markers', 'shading', 'upgrade-old', 'upgrade-new', 'attack', 'look', 'colorcheck', 'settings', 'sun', 'zoom'], required=True)
+    ap.add_argument('--mode', choices=['season', 'touch', 'markers', 'shading', 'upgrade-old', 'upgrade-new', 'attack', 'look', 'colorcheck', 'settings', 'sun', 'zoom', 'sleep'], required=True)
     ap.add_argument('--source', choices=SOURCES, default='1.9.3.1')
     ap.add_argument('--package')
     ap.add_argument('--label', default='')
