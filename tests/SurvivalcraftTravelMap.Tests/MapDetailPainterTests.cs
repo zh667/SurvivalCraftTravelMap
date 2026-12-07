@@ -1,0 +1,234 @@
+using System.Numerics;
+using System.Threading.Tasks;
+using SurvivalcraftTravelMap.Map;
+using SurvivalcraftTravelMap.Settings;
+using SurvivalcraftTravelMap.UI;
+using Xunit;
+
+namespace SurvivalcraftTravelMap.Tests;
+
+public sealed class MapDetailPainterTests
+{
+    private const int Ground = 64;
+    private const int Blocks = 16;
+    private const int N = 4;
+    private static readonly Rgba32 Grass = new(90, 140, 60, 255);
+    private static readonly MapPaint Shaded = MapPaint.For(MapLook.Shaded, 1f, 1f, tintPerFrame: true);
+
+    private static MapTerrainPixel Pixel(int height, byte sun = 255) =>
+        new(Grass, TerrainHeightShading.Neutral, default, new MapRelief(MapRelief.EncodeHeight(height), sun, 255, 0, 0, 8));
+
+    private static Rgba32[] Paint(Func<int, int, MapTerrainPixel?> terrain, MapPaint? paint = null)
+    {
+        var target = new Rgba32[Blocks * N * Blocks * N];
+        using var session = new Session(terrain);
+        new MapDetailPainter().Paint(session, 0, 0, Blocks, N, paint ?? Shaded, default, target, 0, Blocks * N);
+        return target;
+    }
+
+    private static Rgba32 Texel(Rgba32[] texels, int blockX, int blockZ, int tx, int tz) =>
+        texels[(((blockZ * N) + tz) * Blocks * N) + (blockX * N) + tx];
+
+    private static int Brightness(Rgba32 c) => c.R + c.G + c.B;
+
+    [Fact]
+    public void Open_flat_ground_is_one_colour_per_block_as_before()
+    {
+        var texels = Paint((_, _) => Pixel(Ground));
+        var expected = MapShading.Paint(Pixel(Ground), Grass, Shaded);
+
+        Assert.All(texels, texel => Assert.Equal(expected, texel));
+    }
+
+    [Fact]
+    public void Unexplored_blocks_stay_transparent()
+    {
+        var texels = Paint((x, _) => x < 8 ? Pixel(Ground) : null);
+
+        Assert.Equal(default, Texel(texels, 9, 3, 2, 2));
+        Assert.NotEqual(default, Texel(texels, 3, 3, 2, 2));
+    }
+
+    [Fact]
+    public void A_shadow_edge_runs_through_a_block_instead_of_along_its_border()
+    {
+        // A ten-high pillar at (7, 7); the sun stands toward +X / +Z, so its shadow falls toward
+        // -X / -Z. Block (4, 5) is on the shadow's edge (its recorded sun is partial): its texel
+        // nearest the pillar's diagonal is shaded, its far corner is not.
+        var texels = Paint((x, z) => (x, z) switch
+        {
+            (7, 7) => Pixel(Ground + 10),
+            (4, 5) => Pixel(Ground, sun: 128),
+            _ => Pixel(Ground),
+        });
+
+        var shaded = Texel(texels, 4, 5, tx: 3, tz: 0);
+        var lit = Texel(texels, 4, 5, tx: 0, tz: 3);
+        Assert.True(Brightness(shaded) < Brightness(lit) * 0.8, $"{shaded} vs {lit}");
+        Assert.Equal(MapShading.Paint(Pixel(Ground), Grass, Shaded), lit);
+    }
+
+    [Fact]
+    public void A_step_of_two_draws_an_outline_on_the_low_side_and_shades_the_corner()
+    {
+        // Ground two blocks higher from x = 8 on: block (7, 3) has the step on its east side.
+        var texels = Paint((x, _) => Pixel(x >= 8 ? Ground + 2 : Ground));
+
+        var atStep = Texel(texels, 7, 3, tx: 3, tz: 1);
+        var middle = Texel(texels, 7, 3, tx: 1, tz: 1);
+        var away = Texel(texels, 7, 3, tx: 0, tz: 1);
+        var open = Texel(texels, 5, 3, tx: 1, tz: 1);
+        Assert.True(Brightness(atStep) < Brightness(middle) * 0.7, $"{atStep} vs {middle}");
+        Assert.True(Brightness(middle) < Brightness(away), $"{middle} vs {away}");
+        Assert.True(Brightness(away) < Brightness(open), $"{away} vs {open}");
+
+        // The top of the step is open: nothing stands higher round it.
+        Assert.Equal(MapShading.Paint(Pixel(Ground + 2), Grass, Shaded), Texel(texels, 9, 3, 0, 1));
+    }
+
+    [Fact]
+    public void A_one_block_step_shades_the_corner_without_an_outline()
+    {
+        var texels = Paint((x, _) => Pixel(x >= 8 ? Ground + 1 : Ground));
+
+        var atStep = Texel(texels, 7, 3, tx: 3, tz: 1);
+        var away = Texel(texels, 7, 3, tx: 0, tz: 1);
+        Assert.True(Brightness(atStep) < Brightness(away));
+        Assert.True(Brightness(atStep) > Brightness(away) * 0.7, $"{atStep} vs {away}");
+    }
+
+    [Fact]
+    public void The_flat_look_paints_whole_blocks()
+    {
+        var flat = MapPaint.For(MapLook.Flat, 1f, 1f, tintPerFrame: true);
+        var texels = Paint((x, _) => Pixel(x >= 8 ? Ground + 2 : Ground), flat);
+
+        Assert.Equal(Texel(texels, 7, 3, 0, 1), Texel(texels, 7, 3, 3, 1));
+    }
+
+    [Fact]
+    public void The_large_map_draws_a_block_four_texels_across_when_zoomed_in_with_light_and_shade()
+    {
+        var model = CreateModel(MapLook.Shaded);
+        var source = new Source((_, _) => Pixel(Ground));
+
+        model.Update(source, new MapTransform(default, 0.25f, new Vector2(400f, 300f), 0f), 1f, 0.0);
+        Assert.Equal(4, model.TexelsPerBlock);
+        Assert.Equal(1, model.TexelBlocks);
+        Assert.Equal(model.TextureSize / 4, model.SpanBlocks);
+
+        // Half as far in, half the texels: no finer than the screen shows them.
+        model.Update(source, new MapTransform(default, 0.5f, new Vector2(400f, 300f), 0f), 1f, 0.5);
+        model.Update(source, new MapTransform(default, 0.5f, new Vector2(400f, 300f), 0f), 1f, 0.75);
+        Assert.Equal(2, model.TexelsPerBlock);
+
+        // Zoomed out, a texel is a block or more again (once the zoom has settled).
+        model.Update(source, new MapTransform(default, 2f, new Vector2(400f, 300f), 0f), 1f, 1.0);
+        model.Update(source, new MapTransform(default, 2f, new Vector2(400f, 300f), 0f), 1f, 2.0);
+        Assert.Equal(1, model.TexelsPerBlock);
+    }
+
+    [Fact]
+    public void The_flat_look_keeps_a_texel_per_block()
+    {
+        var model = CreateModel(MapLook.Flat);
+        model.Update(new Source((_, _) => Pixel(Ground)), new MapTransform(default, 0.25f, new Vector2(400f, 300f), 0f), 1f, 0.0);
+
+        Assert.Equal(1, model.TexelsPerBlock);
+    }
+
+    [Fact]
+    public void A_detailed_buffer_fills_with_the_detail_painters_texels()
+    {
+        var model = CreateModel(MapLook.Shaded);
+        var source = new Source((x, _) => Pixel(x >= 8 ? Ground + 2 : Ground));
+        var transform = new MapTransform(new Vector2(8f, 3f), 0.25f, new Vector2(200f, 150f), 0f);
+        for (var time = 0.0; time < 300.0 && (time == 0.0 || model.DirtyCellCount > 0); time += 1.0)
+        {
+            model.Update(source, transform, 1f, time);
+        }
+
+        Assert.Equal(0, model.DirtyCellCount);
+        Assert.Equal(4, model.TexelsPerBlock);
+        var size = model.TextureSize;
+        Rgba32 At(float worldX, float worldZ) =>
+            model.Pixels[((int)((worldZ - model.OriginZ) * 4) * size) + (int)((worldX - model.OriginX) * 4)];
+
+        // Block 7 has the step on its east side: its east texels carry the outline.
+        Assert.True(Brightness(At(7.9f, 3.4f)) < Brightness(At(7.1f, 3.4f)) * 0.8);
+        Assert.Equal(At(5.1f, 3.4f), At(5.9f, 3.4f));
+    }
+
+    [Fact]
+    public void Switching_zoom_look_and_place_keeps_the_buffer_filling()
+    {
+        // The lab's sequence at a screen of 1536 x 760: shaded at 1/4, at 1/2, then flat 90 blocks away.
+        var look = MapLook.Shaded;
+        var model = CreateModel(() => look);
+        var source = new Source((x, _) => Pixel(Ground + ((x >> 3) & 3)));
+        var time = 0.0;
+        void Fill(Vector2 center, float zoom)
+        {
+            var transform = new MapTransform(center, zoom, new Vector2(1536f, 760f), 0f);
+            var start = time;
+            do
+            {
+                time += 0.1;
+                model.Update(source, transform, 1f, time);
+            }
+            while ((model.DirtyCellCount > 0 || time - start < 1.0) && time - start < 200.0);
+            Assert.True(model.DirtyCellCount == 0, $"{model.DirtyCellCount} cells left at {center} x{zoom} {look}: {model.TextureSize} / {model.TexelsPerBlock}");
+        }
+
+        Fill(new Vector2(2730f, 2714f), 0.25f);
+        Assert.Equal(4, model.TexelsPerBlock);
+        Fill(new Vector2(2730f, 2714f), 0.5f);
+        look = MapLook.Flat;
+        Fill(new Vector2(2818f, 2706f), 0.25f);
+        Assert.Equal(1, model.TexelsPerBlock);
+        look = MapLook.Shaded;
+        Fill(new Vector2(2818f, 2706f), 0.25f);
+        Fill(new Vector2(2754f, 2682f), 0.5f);
+    }
+
+    private static MiniMapTerrainTextureModel CreateModel(MapLook look) => CreateModel(() => look);
+
+    private static MiniMapTerrainTextureModel CreateModel(Func<MapLook> look) =>
+        new(MiniMapTerrainTextureOptions.ForLargeMap(LargeMapDetail.Standard))
+        {
+            RefillTimestampProvider = static () => 0L,
+            FillScheduler = static work =>
+            {
+                work();
+                return Task.CompletedTask;
+            },
+            LookSource = look,
+            SeasonSource = static () => default,
+        };
+
+    private sealed class Source(Func<int, int, MapTerrainPixel?> terrain) : IExploredMapPixelSource
+    {
+        public IExploredMapReadSession BeginReadSession() => new Session(terrain);
+    }
+
+    private sealed class Session(Func<int, int, MapTerrainPixel?> terrain) : IExploredMapReadSession
+    {
+        public bool TryGetExploredPixel(int worldX, int worldZ, out Rgba32 color)
+        {
+            var found = TryGetExploredTerrainPixel(worldX, worldZ, out var pixel);
+            color = pixel.Color;
+            return found;
+        }
+
+        public bool TryGetExploredTerrainPixel(int worldX, int worldZ, out MapTerrainPixel pixel)
+        {
+            var value = terrain(worldX, worldZ);
+            pixel = value ?? default;
+            return value.HasValue;
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+}

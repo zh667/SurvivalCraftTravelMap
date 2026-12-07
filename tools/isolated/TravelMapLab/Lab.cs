@@ -439,13 +439,41 @@ public class Lab : ModLoader
             if (best.Share >= 0.4) sites.Add((name, best.X, best.Z, best.Share));
         }
 
+        // And the most uneven ground: steps, cliffs and their shadows.
+        {
+            (int X, int Z, double Share) best = (0, 0, 0);
+            for (var cz = sz - extent; cz <= sz + extent; cz += 8)
+            {
+                for (var cx = sx - extent; cx <= sx + extent; cx += 8)
+                {
+                    int lo = int.MaxValue, hi = int.MinValue, known = 0, seen = 0;
+                    for (var z = cz - half; z < cz + half; z += 2)
+                    for (var x = cx - half; x < cx + half; x += 2)
+                    {
+                        seen++;
+                        if (!Recorded(x, z) || Content(x, z) == 18) continue;
+                        known++;
+                        lo = Math.Min(lo, Top(x, z)); hi = Math.Max(hi, Top(x, z));
+                    }
+
+                    if (known < seen * 0.8) continue;
+                    var spread = hi - lo;
+                    if (spread > best.Share) best = (cx, cz, spread);
+                }
+            }
+
+            notes.Add($"site hill: {best.X},{best.Z} spread {best.Share}");
+            if (best.Share >= 6) sites.Add(("hill", best.X, best.Z, best.Share));
+        }
+
         var gameWidget = data.ComponentPlayer.GameWidget;
         var previousCamera = gameWidget.ActiveCamera;
         var size = Window.Size;
         var width = size.X > 0 ? size.X : 1280;
         var height = size.Y > 0 ? size.Y : 720;
-        var looks = lookProperty is null ? new object?[] { null } : new object?[] { "Flat", "Shaded" };
+        var looks = lookProperty is null ? new object?[] { null } : new object?[] { "Flat", "Shaded", "Shaded@0.5" };
         var results = new List<object>();
+        var textures = new List<object>();
         var perSite = new List<(string Name, int X, int Z, double Share, int Ground, List<Dictionary<string, object>> Blocks, Dictionary<string, string> MapShots)>();
 
         // First the map's pictures, before the game's camera is touched: the large map over each site, zoomed in as
@@ -479,15 +507,47 @@ public class Lab : ModLoader
             var mapShots = new Dictionary<string, string>();
             foreach (var lookName in looks)
             {
-                var key = lookName as string ?? "default";
-                if (lookName is not null) lookProperty!.SetValue(settings, Enum.Parse(lookProperty.PropertyType, (string)lookName));
+                var spec = (lookName as string ?? "default").Split('@');
+                var key = spec.Length > 1 ? spec[0] + "_half" : spec[0];
+                var zoom = spec.Length > 1 ? float.Parse(spec[1], System.Globalization.CultureInfo.InvariantCulture) : 0.25f;
+                if (lookName is not null) lookProperty!.SetValue(settings, Enum.Parse(lookProperty.PropertyType, spec[0]));
                 var dialog = OpenLargeMap(new Vector2(site.X, site.Z));
                 var mapSettings = FieldOrNull(dialog, "_settings")!;
-                mapSettings.GetType().GetProperty("LargeMapBlocksPerPixel")!.SetValue(mapSettings, 0.25f);
+                mapSettings.GetType().GetProperty("LargeMapBlocksPerPixel")!.SetValue(mapSettings, zoom);
                 foreach (var x in Seconds(2)) yield return x;
                 dialog.GetType().GetMethod("ResetToWorld")!.Invoke(dialog, [new System.Numerics.Vector2(site.X, site.Z)]);
-                foreach (var x in Seconds(10)) yield return x;
+
+                // How long the map takes to fill in at this zoom, and what the frames cost meanwhile.
                 var surface = Field<MapSurfaceWidget>(dialog, "_surface");
+                var opened = Time.RealTime;
+                frameLog = [];
+                object? model = null;
+                int Dirty() => model is null ? -1 : (int)model.GetType().GetProperty("DirtyCellCount", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(model)!;
+                var modelField = typeof(MapSurfaceWidget).GetField("_terrainTextureModel", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                while (Time.RealTime - opened < 15 && !((model = modelField.GetValue(surface)) is not null && Dirty() == 0 && Time.RealTime - opened > 1.0)) yield return true;
+                if (Time.RealTime - opened >= 15)
+                {
+                    string F(object? owner, string name) => owner?.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(owner) switch
+                    {
+                        null => "null",
+                        Task t => $"task {t.Status} {t.Exception?.InnerException?.GetType().Name} {t.Exception?.InnerException?.Message}",
+                        var v => v.ToString() ?? "?",
+                    };
+                    notes.Add($"map {site.Name} {key} not filled after 15 s ({Dirty()} cells left): surface size {surface.ActualSize} visible {surface.IsVisible} parent {surface.ParentWidget?.IsVisible} "
+                        + $"broken {F(surface, "_terrainTexturePathBroken")} fill {F(model, "_fillTask")} rebuild {F(model, "_rebuildInFlight")} bgBroken {F(model, "_backgroundFillBroken")} "
+                        + $"size {F(model, "_textureSize")} shift {F(model, "_texelShift")} presented {F(model, "_presentedTextureSize")} pending {F(model, "_pendingTextureSize")}/{F(model, "_pendingTexelShift")} "
+                        + $"origin {F(model, "_originX")},{F(model, "_originZ")} look {F(model, "_paintedLook")} oblique {F(model, "_oblique")} transform {surface.Transform}");
+                }
+                var filled = Time.RealTime - opened;
+                var frames = Stats(frameLog);
+                frameLog = null;
+                foreach (var x in Seconds(2)) yield return x;
+                if (model is not null)
+                {
+                    int Prop(string name) => model.GetType().GetProperty(name)?.GetValue(model) is int v ? v : -1;
+                    textures.Add(new { site = site.Name, look = key, zoom, textureSize = Prop("TextureSize"), texelsPerBlock = Prop("TexelsPerBlock"), texelBlocks = Prop("TexelBlocks"), fillSeconds = Math.Round(filled, 2), frames });
+                }
+
                 var transform = surface.Transform;
                 foreach (var b in blocks)
                 {
@@ -542,6 +602,7 @@ public class Lab : ModLoader
 
         if (lookProperty is not null) lookProperty.SetValue(settings, Enum.Parse(lookProperty.PropertyType, "Shaded"));
         metrics["colorcheck"] = new { width, height, sites = results };
+        metrics["mapTextures"] = textures;
         Check(results.Count >= 3, $"colorcheck found {results.Count} sites");
     }
 

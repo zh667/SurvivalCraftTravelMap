@@ -92,7 +92,32 @@ public static class MapShading
         return MapColorMatch.Correct(PaintLit(pixel, color, paint), lit ? paint.Look : MapLook.Flat, MapColorMatch.KindOf(pixel.Relief));
     }
 
-    private static Rgba32 PaintLit(in MapTerrainPixel pixel, Rgba32 color, in MapPaint paint)
+    /// <summary>
+    /// One texel of a block's top in the detailed fill, where a block is drawn several texels across:
+    /// <paramref name="sun"/> (0..1) takes the place of the recorded share of sun, so a shadow's edge
+    /// can cross the block; <paramref name="ao"/> is Diorama's corner occlusion (1 in the open, down
+    /// to 0.6 in a corner between two higher blocks), which dims the sunlight one and a half times as
+    /// much as it dims the sky light (MapStyle.cornerOcclusion 1.5); <paramref name="edge"/> darkens
+    /// the texel (1 leaves it), Diorama's outline where a much higher block stands next to it.
+    /// </summary>
+    public static Rgba32 PaintDetail(in MapTerrainPixel pixel, Rgba32 color, in MapPaint paint, float sun, float ao, float edge)
+    {
+        var lit = paint.Look != MapLook.Flat && pixel.Relief.IsKnown;
+        var painted = MapColorMatch.Correct(PaintLit(pixel, color, paint, sun, ao), lit ? paint.Look : MapLook.Flat, MapColorMatch.KindOf(pixel.Relief));
+        return edge >= 1f ? painted : new Rgba32(
+            (byte)MathF.Round(painted.R * edge),
+            (byte)MathF.Round(painted.G * edge),
+            (byte)MathF.Round(painted.B * edge),
+            painted.A);
+    }
+
+    /// <summary>How much more corner occlusion dims the sun than the sky (Diorama's default style).</summary>
+    internal const float CornerOcclusion = 1.5f;
+
+    private static Rgba32 PaintLit(in MapTerrainPixel pixel, Rgba32 color, in MapPaint paint) =>
+        PaintLit(pixel, color, paint, pixel.Relief.Sun / 255f, 1f);
+
+    private static Rgba32 PaintLit(in MapTerrainPixel pixel, Rgba32 color, in MapPaint paint, float sun, float ao)
     {
         if (paint.Look == MapLook.Flat || !pixel.Relief.IsKnown || color.A == 0)
         {
@@ -102,12 +127,14 @@ public static class MapShading
         var relief = pixel.Relief;
         if (relief.WaterDepth > 0)
         {
-            return PaintWater(pixel, color, paint);
+            return PaintWater(pixel, color, paint, sun);
         }
 
-        var direct = SunStrength * (relief.Sun / 255f) * Lambert(pixel.HeightShade, paint.Strength);
+        var aoSun = MathF.Max(0f, 1f - (CornerOcclusion * (1f - ao)));
+        var aoSky = MathF.Min(ao, aoSun);
+        var direct = SunStrength * sun * Lambert(pixel.HeightShade, paint.Strength) * aoSun;
         var sky = relief.Sky / 255f;
-        var ambient = Ambient * (1f - (SkyOcclusion * (1f - (0.15f + (0.85f * sky)))));
+        var ambient = Ambient * aoSky * (1f - (SkyOcclusion * (1f - (0.15f + (0.85f * sky)))));
         var height = 1f + (HeightShade * Math.Clamp((relief.Height - 64) / 64f, -1f, 1f));
         var lightR = ((ambient * SkyTint.R) + (direct * SunTint.R)) * height;
         var lightG = ((ambient * SkyTint.G) + (direct * SunTint.G)) * height;
@@ -238,12 +265,12 @@ public static class MapShading
     /// trace of a dirt floor turned blue lakes grey. So the floor never shows, and shadows only dim
     /// water a little.
     /// </summary>
-    private static Rgba32 PaintWater(in MapTerrainPixel pixel, Rgba32 color, in MapPaint paint)
+    private static Rgba32 PaintWater(in MapTerrainPixel pixel, Rgba32 color, in MapPaint paint, float sun)
     {
         var relief = pixel.Relief;
         var surface = MapColorGrade.Apply(color, pixel.HeightShade, paint.Strength, NightTint.Day);
         var shallow = MathF.Exp(-relief.WaterDepth / 4f);
-        var brightness = (0.75f + (0.8f * shallow)) * (1f - (0.15f * (1f - (relief.Sun / 255f))));
+        var brightness = (0.75f + (0.8f * shallow)) * (1f - (0.15f * (1f - sun)));
         var r = MapColorGrade.ToLinear(surface.R) * brightness;
         var g = MapColorGrade.ToLinear(surface.G) * brightness * (1f + (0.5f * shallow));
         var b = MapColorGrade.ToLinear(surface.B) * brightness;

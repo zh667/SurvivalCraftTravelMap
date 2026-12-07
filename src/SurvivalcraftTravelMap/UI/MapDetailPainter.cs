@@ -1,0 +1,303 @@
+using SurvivalcraftTravelMap.Map;
+
+namespace SurvivalcraftTravelMap.UI;
+
+/// <summary>
+/// Paints a cell of the map where one block is several texels across (2 or 4), the way Diorama
+/// (MIT, github.com/SunkenInTime/diorama, <c>bake/TileBaker.java</c>) paints each block of its map:
+/// <list type="bullet">
+/// <item>corner occlusion: a block's top darkens towards each side and corner a higher block
+/// stands at, blended across the top (TileBaker.ambientOcclusionTop, levels 0.6 / 0.74 / 0.87 / 1);</item>
+/// <item>outlines: the texels along a side where a block at least two higher stands are darkened
+/// by 38% (TileBaker's outline, drawn where a neighbour is more than 1.5 blocks nearer);</item>
+/// <item>shadows with block-shaped edges: where the recorded sun changes from one block to the
+/// next, each texel traces its own ray to the sun over the recorded heights, so the shadow's edge
+/// runs through the block instead of along its border.</item>
+/// </list>
+/// Everything is worked out from what the map has recorded (heights, sun share, colours), so a
+/// detailed cell needs no data beyond the 2.9.1 relief.
+/// </summary>
+internal sealed class MapDetailPainter
+{
+    /// <summary>Blocks read on every side of a cell for corners and outlines.</summary>
+    internal const int Ring = 1;
+
+    /// <summary>
+    /// How far a texel's ray looks for what shades it. Shorter than the recorded sun's reach
+    /// (<see cref="ReliefCalculator.SunReach"/>): a ray that gets this far unblocked, still below the
+    /// highest ground around, takes the block's recorded sun instead.
+    /// </summary>
+    internal const int Reach = 24;
+
+    /// <summary>Diorama's AO_LEVELS: a corner's light by how many of its three neighbours stand higher.</summary>
+    private static readonly float[] AoLevels = [0.6f, 0.74f, 0.87f, 1f];
+
+    /// <summary>How much an outline darkens (MapStyle.FLAT outline).</summary>
+    internal const float Outline = 0.38f;
+
+    /// <summary>A neighbour at least this much higher draws an outline (TileBaker.OUTLINE_DEPTH 1.5).</summary>
+    internal const int OutlineRise = 2;
+
+    private const int Unknown = int.MinValue;
+    private static readonly float SunDx = MathF.Cos(MathF.PI / 4f);
+    private static readonly float SunDz = MathF.Sin(MathF.PI / 4f);
+    private static readonly float SunRise = MathF.Tan(38f * MathF.PI / 180f);
+    private const float RayStep = 0.25f;
+
+    private MapTerrainPixel[] _pixels = [];
+    private bool[] _found = [];
+    private int[] _heights = [];
+    private int _side;
+    private int _maximumHeight;
+
+    /// <summary>
+    /// Paints the blocks <paramref name="worldX"/>.. and <paramref name="worldZ"/>.. (<paramref name="blocks"/>
+    /// square), each <paramref name="texelsPerBlock"/> texels across, into <paramref name="target"/>
+    /// from index <paramref name="targetStart"/> with rows <paramref name="stride"/> apart.
+    /// </summary>
+    public void Paint(
+        IExploredMapReadSession session,
+        int worldX,
+        int worldZ,
+        int blocks,
+        int texelsPerBlock,
+        in MapPaint paint,
+        MapSeason season,
+        Rgba32[] target,
+        int targetStart,
+        int stride)
+    {
+        // The core and its ring are read whole; the reach toward the sun (+X, +Z) only when some
+        // block in the core has a shadow edge to draw.
+        var side = Ring + blocks + Reach;
+        if (_side != side)
+        {
+            _side = side;
+            _pixels = new MapTerrainPixel[side * side];
+            _found = new bool[side * side];
+            _heights = new int[side * side];
+        }
+
+        Array.Fill(_heights, Unknown);
+        Array.Clear(_found);
+        var originX = worldX - Ring;
+        var originZ = worldZ - Ring;
+        var inner = blocks + (2 * Ring);
+        _maximumHeight = Unknown;
+        for (var gz = 0; gz < inner; gz++)
+        {
+            for (var gx = 0; gx < inner; gx++)
+            {
+                Read(session, originX, originZ, gx, gz);
+            }
+        }
+
+        var reachRead = false;
+        var n = texelsPerBlock;
+        var outlineStrength = n >= 4 ? Outline : Outline / 2f;
+        for (var bz = 0; bz < blocks; bz++)
+        {
+            for (var bx = 0; bx < blocks; bx++)
+            {
+                var gx = bx + Ring;
+                var gz = bz + Ring;
+                var index = (gz * side) + gx;
+                var blockStart = targetStart + (bz * n * stride) + (bx * n);
+                if (!_found[index])
+                {
+                    FillBlock(target, blockStart, stride, n, default);
+                    continue;
+                }
+
+                var pixel = _pixels[index];
+                var color = SeasonalTerrainColor.Resolve(pixel.Color, pixel.Season, season);
+                var relief = pixel.Relief;
+                if (!relief.IsKnown || color.A == 0 || paint.Look == MapLook.Flat)
+                {
+                    FillBlock(target, blockStart, stride, n, MapShading.Paint(pixel, color, paint));
+                    continue;
+                }
+
+                var height = relief.Height;
+                var north = Higher(gx, gz - 1, height);
+                var south = Higher(gx, gz + 1, height);
+                var west = Higher(gx - 1, gz, height);
+                var east = Higher(gx + 1, gz, height);
+                var nw = Corner(west, north, Higher(gx - 1, gz - 1, height));
+                var ne = Corner(east, north, Higher(gx + 1, gz - 1, height));
+                var sw = Corner(west, south, Higher(gx - 1, gz + 1, height));
+                var se = Corner(east, south, Higher(gx + 1, gz + 1, height));
+                var outlineN = Rise(gx, gz - 1, height) >= OutlineRise;
+                var outlineS = Rise(gx, gz + 1, height) >= OutlineRise;
+                var outlineW = Rise(gx - 1, gz, height) >= OutlineRise;
+                var outlineE = Rise(gx + 1, gz, height) >= OutlineRise;
+                var bakedSun = relief.Sun / 255f;
+                var shadowEdge = IsShadowEdge(gx, gz, relief.Sun);
+                var occluded = nw < 1f || ne < 1f || sw < 1f || se < 1f;
+                if (!occluded && !shadowEdge && !outlineN && !outlineS && !outlineW && !outlineE)
+                {
+                    FillBlock(target, blockStart, stride, n, MapShading.Paint(pixel, color, paint));
+                    continue;
+                }
+
+                if (shadowEdge && !reachRead)
+                {
+                    ReadReach(session, originX, originZ, inner);
+                    reachRead = true;
+                }
+
+                for (var tz = 0; tz < n; tz++)
+                {
+                    var fz = (tz + 0.5f) / n;
+                    var row = blockStart + (tz * stride);
+                    for (var tx = 0; tx < n; tx++)
+                    {
+                        var fx = (tx + 0.5f) / n;
+                        var ao = Bilinear(nw, ne, sw, se, fx, fz);
+                        var sun = shadowEdge ? SunAt(gx + fx, gz + fz, height, bakedSun) : bakedSun;
+                        var edge = 1f;
+                        if ((tz == 0 && outlineN) || (tz == n - 1 && outlineS) || (tx == 0 && outlineW) || (tx == n - 1 && outlineE))
+                        {
+                            edge = 1f - outlineStrength;
+                        }
+
+                        target[row + tx] = MapShading.PaintDetail(pixel, color, paint, sun, ao, edge);
+                    }
+                }
+            }
+        }
+    }
+
+    private void Read(IExploredMapReadSession session, int originX, int originZ, int gx, int gz)
+    {
+        var index = (gz * _side) + gx;
+        if (session.TryGetExploredTerrainPixel(originX + gx, originZ + gz, out var pixel))
+        {
+            _pixels[index] = pixel;
+            _found[index] = true;
+            if (pixel.Relief.IsKnown)
+            {
+                _heights[index] = pixel.Relief.Height;
+                _maximumHeight = Math.Max(_maximumHeight, pixel.Relief.Height);
+            }
+        }
+    }
+
+    /// <summary>Reads the heights toward the sun, past the core and its ring.</summary>
+    private void ReadReach(IExploredMapReadSession session, int originX, int originZ, int inner)
+    {
+        for (var gz = 0; gz < _side; gz++)
+        {
+            for (var gx = 0; gx < _side; gx++)
+            {
+                if (gx >= inner || gz >= inner)
+                {
+                    Read(session, originX, originZ, gx, gz);
+                }
+            }
+        }
+    }
+
+    private int HeightAt(int gx, int gz) =>
+        (uint)gx < (uint)_side && (uint)gz < (uint)_side ? _heights[(gz * _side) + gx] : Unknown;
+
+    private bool Higher(int gx, int gz, int height)
+    {
+        var other = HeightAt(gx, gz);
+        return other != Unknown && other > height;
+    }
+
+    private int Rise(int gx, int gz, int height)
+    {
+        var other = HeightAt(gx, gz);
+        return other == Unknown ? 0 : other - height;
+    }
+
+    /// <summary>
+    /// True when a shadow's edge may cross this block: its recorded sun is partial, or a known
+    /// neighbour's differs from it.
+    /// </summary>
+    private bool IsShadowEdge(int gx, int gz, byte sun)
+    {
+        if (sun != 0 && sun != byte.MaxValue)
+        {
+            return true;
+        }
+
+        for (var dz = -1; dz <= 1; dz++)
+        {
+            for (var dx = -1; dx <= 1; dx++)
+            {
+                var x = gx + dx;
+                var z = gz + dz;
+                if ((dx != 0 || dz != 0) && (uint)x < (uint)_side && (uint)z < (uint)_side)
+                {
+                    var index = (z * _side) + x;
+                    if (_found[index] && _pixels[index].Relief.IsKnown && _pixels[index].Relief.Sun != sun)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Traces one ray from a point on a block's top toward the sun (ReliefCalculator's: +X / +Z,
+    /// 38 degrees up). Blocked: 0. Above everything around: 1. Out of reach first: the recorded share.
+    /// </summary>
+    private float SunAt(float x, float z, int height, float recorded)
+    {
+        var startY = height + 1f;
+        for (var travelled = RayStep; travelled <= Reach; travelled += RayStep)
+        {
+            var rayY = startY + (travelled * SunRise);
+            if (rayY > _maximumHeight + 1)
+            {
+                return 1f;
+            }
+
+            var cx = (int)MathF.Floor(x + (SunDx * travelled));
+            var cz = (int)MathF.Floor(z + (SunDz * travelled));
+            if ((uint)cx >= (uint)_side || (uint)cz >= (uint)_side)
+            {
+                return recorded;
+            }
+
+            var other = _heights[(cz * _side) + cx];
+            if (other != Unknown && other + 1 > rayY)
+            {
+                return 0f;
+            }
+        }
+
+        return recorded;
+    }
+
+    internal static float Corner(bool side1, bool side2, bool diagonal)
+    {
+        if (side1 && side2)
+        {
+            return AoLevels[0];
+        }
+
+        return AoLevels[3 - (side1 ? 1 : 0) - (side2 ? 1 : 0) - (diagonal ? 1 : 0)];
+    }
+
+    private static float Bilinear(float a, float b, float c, float d, float fx, float fz)
+    {
+        var top = a + ((b - a) * fx);
+        var bottom = c + ((d - c) * fx);
+        return top + ((bottom - top) * fz);
+    }
+
+    private static void FillBlock(Rgba32[] target, int start, int stride, int n, Rgba32 color)
+    {
+        for (var tz = 0; tz < n; tz++)
+        {
+            target.AsSpan(start + (tz * stride), n).Fill(color);
+        }
+    }
+}

@@ -43,16 +43,22 @@ internal sealed record MiniMapTerrainTextureOptions
     /// </summary>
     public static MiniMapTerrainTextureOptions ForLargeMap(LargeMapDetail detail)
     {
-        var (maxTextureSize, refillBudget, refillSeconds, uploadInterval) = detail switch
+        var (maxTextureSize, detailTextureSize, refillBudget, refillSeconds, uploadInterval) = detail switch
         {
-            LargeMapDetail.PowerSaver => (512, 32_768, 0.003, 0.1),
-            LargeMapDetail.High => (2_048, 98_304, 0.006, 0.25),
-            _ => (1_024, 65_536, 0.005, 0.15),
+            LargeMapDetail.PowerSaver => (512, 1_024, 32_768, 0.003, 0.1),
+            LargeMapDetail.High => (2_048, 2_048, 98_304, 0.006, 0.25),
+            _ => (1_024, 2_048, 65_536, 0.005, 0.15),
         };
 
         return new MiniMapTerrainTextureOptions
         {
             MaxTextureSize = maxTextureSize,
+
+            // Zoomed in far enough, a block is drawn several texels across with its corners,
+            // outlines and shadow edges (MapDetailPainter) — which takes a bigger buffer for the
+            // same view, so the detailed buffer may grow past the plain one.
+            DetailTexelsPerBlock = MiniMapTerrainTextureModel.MaxDetailTexelsPerBlock,
+            DetailMaxTextureSize = detailTextureSize,
             RefillTexelBudgetPerFrame = refillBudget,
             ResetRefillTexelBudget = refillBudget * 2,
             RefillTimeBudgetSeconds = refillSeconds,
@@ -86,6 +92,15 @@ internal sealed record MiniMapTerrainTextureOptions
 
     /// <summary>Upper bound for the square buffer's side, in texels. Powers of two only.</summary>
     public int MaxTextureSize { get; init; } = MiniMapTerrainTextureModel.MaxTextureSize;
+
+    /// <summary>
+    /// Texels per block the buffer may go up to in the light-and-shade look (1, 2 or 4): above 1, a
+    /// block is drawn with its corner shading, outlines and shadow edges once the zoom allows.
+    /// </summary>
+    public int DetailTexelsPerBlock { get; init; } = 1;
+
+    /// <summary>Upper bound for the buffer's side while it holds more than one texel per block; 0 for <see cref="MaxTextureSize"/>.</summary>
+    public int DetailMaxTextureSize { get; init; }
 
     public int RefillTexelBudgetPerFrame { get; init; } =
         MiniMapTerrainTextureModel.RefillTexelBudgetPerFrame;
@@ -162,6 +177,11 @@ internal sealed class MiniMapTerrainTextureModel
 {
     public const int MaxTextureSize = 512;
     public const int MinTextureSize = 128;
+
+    /// <summary>Most texels a block may be drawn across; texel sizes run from 1/4 block to a tile.</summary>
+    public const int MaxDetailTexelsPerBlock = 4;
+    private const int MinTexelShift = -2;
+    private const int MaxTexelShift = 6;
     /// <summary>
     /// Largest refill unit, in texels per side. The unit shrinks as a texel grows (see
     /// <see cref="ChooseCellTexels"/>) so that one unit of work stays bounded.
@@ -198,9 +218,10 @@ internal sealed class MiniMapTerrainTextureModel
     private float _cellOrderAspect = float.NaN;
     private int _textureSize;
     private int _cellTexels = CellTexels;
-    private int _texelBlocks;
+    // A texel is 2^shift blocks: 1/4 block at -2 up to a whole tile at 6.
+    private int _texelShift;
     private int _pendingTextureSize;
-    private int _pendingTexelBlocks;
+    private int _pendingTexelShift;
     private double _pendingResolutionTime;
     private long _originX;
     private long _originZ;
@@ -226,7 +247,8 @@ internal sealed class MiniMapTerrainTextureModel
     private MapPaint _fillPaint = MapPaint.FlatDay(1f);
     private Rgba32[] _presentedPixels = [];
     private int _presentedTextureSize;
-    private int _presentedTexelBlocks;
+    private int _presentedTexelShift;
+    private MapDetailPainter? _detailPainter;
     private long _presentedOriginX;
     private long _presentedOriginZ;
 
@@ -277,16 +299,26 @@ internal sealed class MiniMapTerrainTextureModel
     // correctly anchored, at its old sharpness — until the new one is finished and published.
     public int TextureSize => _presentedTextureSize;
 
-    public int TexelBlocks => _presentedTexelBlocks;
+    /// <summary>Blocks per texel, at least 1; see <see cref="TexelsPerBlock"/> for texels smaller than a block.</summary>
+    public int TexelBlocks => _presentedTexelShift >= 0 ? 1 << _presentedTexelShift : 1;
+
+    /// <summary>Texels per block, at least 1.</summary>
+    public int TexelsPerBlock => _presentedTexelShift < 0 ? 1 << -_presentedTexelShift : 1;
 
     public long OriginX => _presentedOriginX;
 
     public long OriginZ => _presentedOriginZ;
 
-    public long SpanBlocks => (long)_presentedTextureSize * _presentedTexelBlocks;
+    public long SpanBlocks => ToBlocks(_presentedTextureSize, _presentedTexelShift);
 
     /// <summary>Span of the buffer being worked on, which is what the domain maths reasons about.</summary>
-    private long WorkingSpanBlocks => (long)_textureSize * _texelBlocks;
+    private long WorkingSpanBlocks => ToBlocks(_textureSize, _texelShift);
+
+    private static long ToBlocks(long texels, int shift) => shift >= 0 ? texels << shift : texels >> -shift;
+
+    private static long ToTexels(long blocks, int shift) => shift >= 0 ? blocks >> shift : blocks << -shift;
+
+    private static float TexelSize(int shift) => shift >= 0 ? 1 << shift : 1f / (1 << -shift);
 
     public Rgba32[] Pixels => _presentedPixels;
 
@@ -318,7 +350,7 @@ internal sealed class MiniMapTerrainTextureModel
 
     private int CellsPerSide => _textureSize / _cellTexels;
 
-    private long CellBlocks => (long)_cellTexels * _texelBlocks;
+    private long CellBlocks => ToBlocks(_cellTexels, _texelShift);
 
     /// <summary>
     /// Refill work is charged per texel, but its real cost is dominated by the map tiles a cell
@@ -345,11 +377,11 @@ internal sealed class MiniMapTerrainTextureModel
         }
     }
 
-    private static int ChooseCellTexels(int texelBlocks)
+    private static int ChooseCellTexels(int texelShift)
     {
         const int targetCellBlocks = 2 * MapTile.Size;
         var cellTexels = CellTexels;
-        while (cellTexels > MinCellTexels && (long)cellTexels * texelBlocks > targetCellBlocks)
+        while (cellTexels > MinCellTexels && ToBlocks(cellTexels, texelShift) > targetCellBlocks)
         {
             cellTexels >>= 1;
         }
@@ -426,25 +458,30 @@ internal sealed class MiniMapTerrainTextureModel
         var neededSpan = ViewportExtent(viewport)
             * transform.BlocksPerPixel
             * _options.DomainMarginFactor;
-        var (texelBlocks, textureSize) = ChooseResolution(neededSpan);
+        // Detail only where it is drawn — the light-and-shade look seen from above — and no finer
+        // than the screen shows it: a block gets at most as many texels as it is pixels across.
+        var detail = look == MapLook.Shaded && !_oblique
+            ? Math.Min(_options.DetailTexelsPerBlock, (int)MathF.Floor(1f / transform.BlocksPerPixel))
+            : 1;
+        var (texelShift, textureSize) = ChooseResolution(neededSpan, detail);
         var versionSource = source as IExploredMapTileVersionSource;
 
         // A resolution change is urgent only when the current domain has stopped covering the
         // viewport (zooming out). Refinements (zooming in) can wait for the gesture to settle,
         // which keeps a pinch from rebuilding the buffer at every texel size it sweeps through.
         var rebake = heightShadingStrength != _bakedShadingStrength;
-        var wantsResolution = textureSize != _textureSize || texelBlocks != _texelBlocks;
-        var settled = wantsResolution && HasResolutionSettled(textureSize, texelBlocks, time);
+        var wantsResolution = textureSize != _textureSize || texelShift != _texelShift;
+        var settled = wantsResolution && HasResolutionSettled(textureSize, texelShift, time);
         if (!wantsResolution)
         {
             _pendingTextureSize = 0;
-            _pendingTexelBlocks = 0;
+            _pendingTexelShift = 0;
         }
 
         var reset = _textureSize <= 0
             || rebake
             || (wantsResolution
-                && (settled || DomainCapacity(_textureSize, _texelBlocks) < neededSpan));
+                && (settled || DomainCapacity(_textureSize, _texelShift) < neededSpan));
         if (reset)
         {
             // Rebuilding means allocating and resampling a whole buffer — several milliseconds at
@@ -460,7 +497,7 @@ internal sealed class MiniMapTerrainTextureModel
                     source,
                     versionSource,
                     textureSize,
-                    texelBlocks,
+                    texelShift,
                     heightShadingStrength,
                     transform.Center,
                     ViewportAspect(viewport),
@@ -474,7 +511,7 @@ internal sealed class MiniMapTerrainTextureModel
             // sharpens it in place.
             var carried = Reset(
                 textureSize,
-                texelBlocks,
+                texelShift,
                 heightShadingStrength,
                 transform.Center,
                 ViewportAspect(viewport),
@@ -575,7 +612,7 @@ internal sealed class MiniMapTerrainTextureModel
     {
         _presentedPixels = _pixels;
         _presentedTextureSize = _textureSize;
-        _presentedTexelBlocks = _texelBlocks;
+        _presentedTexelShift = _texelShift;
         _presentedOriginX = _originX;
         _presentedOriginZ = _originZ;
         if (requestUpload)
@@ -594,7 +631,7 @@ internal sealed class MiniMapTerrainTextureModel
         IExploredMapPixelSource source,
         IExploredMapTileVersionSource? versionSource,
         int textureSize,
-        int texelBlocks,
+        int texelShift,
         float shadingStrength,
         Vector2 center,
         float viewportAspect,
@@ -603,7 +640,7 @@ internal sealed class MiniMapTerrainTextureModel
     {
         var task = FillScheduler(() =>
         {
-            Reset(textureSize, texelBlocks, shadingStrength, center, viewportAspect, carryOverContent);
+            Reset(textureSize, texelShift, shadingStrength, center, viewportAspect, carryOverContent);
             RefillDirtyCells(source, versionSource, texelBudget, BackgroundBatchSeconds);
         });
 
@@ -779,54 +816,55 @@ internal sealed class MiniMapTerrainTextureModel
     /// texels grow — so a coarse texel does not also force a domain covering several times the
     /// viewport (and with it several times the map tiles to read).
     /// </summary>
-    private static float DomainCapacity(int textureSize, int texelBlocks) =>
-        (float)(textureSize - (2 * ChooseCellTexels(texelBlocks))) * texelBlocks;
+    private static float DomainCapacity(int textureSize, int texelShift) =>
+        (textureSize - (2 * ChooseCellTexels(texelShift))) * TexelSize(texelShift);
 
     /// <summary>
     /// Tracks how long the requested resolution has been the requested one, so a rebuild can wait
     /// out a gesture instead of firing on every texel size the gesture passes through.
     /// </summary>
-    private bool HasResolutionSettled(int textureSize, int texelBlocks, double time)
+    private bool HasResolutionSettled(int textureSize, int texelShift, double time)
     {
-        if (textureSize != _pendingTextureSize || texelBlocks != _pendingTexelBlocks)
+        if (textureSize != _pendingTextureSize || texelShift != _pendingTexelShift)
         {
             _pendingTextureSize = textureSize;
-            _pendingTexelBlocks = texelBlocks;
+            _pendingTexelShift = texelShift;
             _pendingResolutionTime = time;
         }
 
         return time - _pendingResolutionTime >= _options.ResolutionSettleSeconds;
     }
 
-    private (int TexelBlocks, int TextureSize) ChooseResolution(float neededSpanBlocks)
+    private (int TexelShift, int TextureSize) ChooseResolution(float neededSpanBlocks, int detailTexelsPerBlock)
     {
-        static float Capacity(int textureSize, int texelBlocks) =>
-            DomainCapacity(textureSize, texelBlocks);
+        var plainMax = Math.Max(MinTextureSize, _options.MaxTextureSize);
+        var detailMax = _options.DetailMaxTextureSize > 0 ? Math.Max(MinTextureSize, _options.DetailMaxTextureSize) : plainMax;
+        int MaxSize(int shift) => shift < 0 ? detailMax : plainMax;
 
-        var maxTextureSize = Math.Max(MinTextureSize, _options.MaxTextureSize);
         var span = Math.Clamp(neededSpanBlocks, 1f, 1 << 24);
-        var texelBlocks = 1;
+        var texelShift = -System.Numerics.BitOperations.Log2((uint)Math.Clamp(detailTexelsPerBlock, 1, MaxDetailTexelsPerBlock));
 
         // A region read may not straddle a map tile, so a texel can aggregate at most one whole
         // tile; past that the domain has to grow instead of coarsening further.
-        while (Capacity(maxTextureSize, texelBlocks) < span && texelBlocks < MapTile.Size)
+        while (DomainCapacity(MaxSize(texelShift), texelShift) < span && texelShift < MaxTexelShift)
         {
-            texelBlocks <<= 1;
+            texelShift++;
         }
 
+        var maxTextureSize = MaxSize(texelShift);
         var textureSize = MinTextureSize;
-        while (textureSize < maxTextureSize && Capacity(textureSize, texelBlocks) < span)
+        while (textureSize < maxTextureSize && DomainCapacity(textureSize, texelShift) < span)
         {
             textureSize <<= 1;
         }
 
-        return (texelBlocks, textureSize);
+        return (texelShift, textureSize);
     }
 
     /// <summary>Returns true when the previous buffer's content was carried into the new one.</summary>
     private bool Reset(
         int textureSize,
-        int texelBlocks,
+        int texelShift,
         float shadingStrength,
         Vector2 center,
         float viewportAspect,
@@ -834,20 +872,19 @@ internal sealed class MiniMapTerrainTextureModel
     {
         var previousPixels = _pixels;
         var previousSize = _textureSize;
-        var previousTexelBlocks = _texelBlocks;
+        var previousTexelShift = _texelShift;
         var previousOriginX = _originX;
         var previousOriginZ = _originZ;
         var carryOver = carryOverContent
             && previousSize > 0
-            && previousTexelBlocks > 0
             && previousPixels.Length == previousSize * previousSize;
 
         _textureSize = textureSize;
-        _texelBlocks = texelBlocks;
-        _cellTexels = ChooseCellTexels(texelBlocks);
+        _texelShift = texelShift;
+        _cellTexels = ChooseCellTexels(texelShift);
         _bakedShadingStrength = shadingStrength;
         _pendingTextureSize = 0;
-        _pendingTexelBlocks = 0;
+        _pendingTexelShift = 0;
         var pixelCount = textureSize * textureSize;
         if (_pixels.Length != pixelCount)
         {
@@ -887,7 +924,7 @@ internal sealed class MiniMapTerrainTextureModel
             Resample(
                 previousPixels,
                 previousSize,
-                previousTexelBlocks,
+                previousTexelShift,
                 previousOriginX,
                 previousOriginZ);
         }
@@ -910,7 +947,7 @@ internal sealed class MiniMapTerrainTextureModel
     private void Resample(
         Rgba32[] source,
         int sourceSize,
-        int sourceTexelBlocks,
+        int sourceTexelShift,
         long sourceOriginX,
         long sourceOriginZ)
     {
@@ -918,20 +955,23 @@ internal sealed class MiniMapTerrainTextureModel
         Array.Clear(destination);
 
         // Both texel sizes are powers of two, so the world-to-source-texel division is a shift.
-        var texelShift = BitOperations.TrailingZeroCount(_texelBlocks);
-        var sourceShift = BitOperations.TrailingZeroCount(sourceTexelBlocks);
-        var deltaX = _originX - sourceOriginX;
-        var deltaZ = _originZ - sourceOriginZ;
+        // Distances are counted in the smallest texel there is (a quarter block), which keeps
+        // every shift non-negative.
+        var texelShift = _texelShift - MinTexelShift;
+        var sourceShift = sourceTexelShift - MinTexelShift;
+        var deltaX = (_originX - sourceOriginX) << -MinTexelShift;
+        var deltaZ = (_originZ - sourceOriginZ) << -MinTexelShift;
         var size = _textureSize;
 
         // Only the texels that land inside the previous domain can be carried over, and a zoom-out
         // leaves most of the new buffer outside it. Walking just the overlap keeps the rebuild
         // frame proportional to what is actually copied rather than to the whole buffer.
         var sourceSpan = (long)sourceSize << sourceShift;
-        var startX = ClampedTexelBound(-deltaX, _texelBlocks, size);
-        var endX = ClampedTexelBound(sourceSpan - deltaX, _texelBlocks, size);
-        var startZ = ClampedTexelBound(-deltaZ, _texelBlocks, size);
-        var endZ = ClampedTexelBound(sourceSpan - deltaZ, _texelBlocks, size);
+        var unitsPerTexel = 1L << texelShift;
+        var startX = ClampedTexelBound(-deltaX, unitsPerTexel, size);
+        var endX = ClampedTexelBound(sourceSpan - deltaX, unitsPerTexel, size);
+        var startZ = ClampedTexelBound(-deltaZ, unitsPerTexel, size);
+        var endZ = ClampedTexelBound(sourceSpan - deltaZ, unitsPerTexel, size);
         for (var z = startZ; z < endZ; z++)
         {
             var sourceZ = (deltaZ + ((long)z << texelShift)) >> sourceShift;
@@ -952,16 +992,16 @@ internal sealed class MiniMapTerrainTextureModel
             }
         }
 
-        MarkResampledCells(sourceOriginX, sourceOriginZ, (long)sourceSize * sourceTexelBlocks);
+        MarkResampledCells(sourceOriginX, sourceOriginZ, ToBlocks(sourceSize, sourceTexelShift));
     }
 
     /// <summary>
-    /// First destination texel at or past <paramref name="blocksFromOrigin"/>, clamped to the
+    /// First destination texel at or past <paramref name="unitsFromOrigin"/>, clamped to the
     /// buffer.
     /// </summary>
-    private static int ClampedTexelBound(long blocksFromOrigin, int texelBlocks, int textureSize) =>
+    private static int ClampedTexelBound(long unitsFromOrigin, long unitsPerTexel, int textureSize) =>
         (int)Math.Clamp(
-            (long)Math.Ceiling(blocksFromOrigin / (double)texelBlocks),
+            (long)Math.Ceiling(unitsFromOrigin / (double)unitsPerTexel),
             0,
             textureSize);
 
@@ -1023,8 +1063,8 @@ internal sealed class MiniMapTerrainTextureModel
     private void Scroll(Vector2 center)
     {
         var (newOriginX, newOriginZ) = AlignOrigin(center);
-        var deltaTexelsX = (newOriginX - _originX) / _texelBlocks;
-        var deltaTexelsZ = (newOriginZ - _originZ) / _texelBlocks;
+        var deltaTexelsX = ToTexels(newOriginX - _originX, _texelShift);
+        var deltaTexelsZ = ToTexels(newOriginZ - _originZ, _texelShift);
         if (deltaTexelsX == 0 && deltaTexelsZ == 0)
         {
             return;
@@ -1145,7 +1185,9 @@ internal sealed class MiniMapTerrainTextureModel
         // TexelBlocks x TexelBlocks tiles; its stamp is the newest stamp of any covered tile.
         var tileStartX = (int)((_originX + (cellX * CellBlocks)) >> 6);
         var tileStartZ = (int)((_originZ + (cellZ * CellBlocks)) >> 6);
-        var tilesPerSide = _texelBlocks;
+        // A detailed cell lies inside one tile; its corners and shadow edges read past it, but those
+        // tiles' own changes reach it through the relief baker, which rewrites the tiles they shade.
+        var tilesPerSide = _texelShift >= 0 ? 1 << _texelShift : 1;
         var version = long.MinValue + 1;
 
         // An oblique cell also shows columns standing south of it (high ground drawn further
@@ -1282,8 +1324,14 @@ internal sealed class MiniMapTerrainTextureModel
             return;
         }
 
+        if (_texelShift < 0)
+        {
+            FillCellDetailed(session, cellX, cellZ);
+            return;
+        }
+
         var size = _textureSize;
-        var texelBlocks = _texelBlocks;
+        var texelBlocks = 1 << _texelShift;
         var aggregate = texelBlocks > 1 ? session as IExploredMapAggregateReadSession : null;
         var paint = _fillPaint with { Strength = _bakedShadingStrength };
         var startTexelX = cellX * _cellTexels;
@@ -1334,10 +1382,47 @@ internal sealed class MiniMapTerrainTextureModel
     /// Paints a cell of the oblique view a map column at a time (<see cref="ObliqueProjection.SweepColumn"/>).
     /// A coarse pass sweeps every <paramref name="columnStep"/>-th column and copies it sideways.
     /// </summary>
+    /// <summary>
+    /// Paints a cell whose texels are smaller than a block (<see cref="MapDetailPainter"/>).
+    /// </summary>
+    private void FillCellDetailed(IExploredMapReadSession session, int cellX, int cellZ)
+    {
+        var size = _textureSize;
+        var texelsPerBlock = 1 << -_texelShift;
+        var startTexelX = cellX * _cellTexels;
+        var startTexelZ = cellZ * _cellTexels;
+        var cellWorldX = _originX + ToBlocks(startTexelX, _texelShift);
+        var cellWorldZ = _originZ + ToBlocks(startTexelZ, _texelShift);
+        if (!IsWorldInRange(cellWorldX - MapDetailPainter.Ring, cellWorldZ - MapDetailPainter.Ring)
+            || cellWorldX + CellBlocks + MapDetailPainter.Reach > int.MaxValue
+            || cellWorldZ + CellBlocks + MapDetailPainter.Reach > int.MaxValue)
+        {
+            for (var z = 0; z < _cellTexels; z++)
+            {
+                Array.Clear(_pixels, ((startTexelZ + z) * size) + startTexelX, _cellTexels);
+            }
+
+            return;
+        }
+
+        _detailPainter ??= new MapDetailPainter();
+        _detailPainter.Paint(
+            session,
+            (int)cellWorldX,
+            (int)cellWorldZ,
+            _cellTexels / texelsPerBlock,
+            texelsPerBlock,
+            _fillPaint with { Strength = _bakedShadingStrength },
+            _fillSeason,
+            _pixels,
+            (startTexelZ * size) + startTexelX,
+            size);
+    }
+
     private void FillCellOblique(IExploredMapReadSession session, int cellX, int cellZ, int columnStep)
     {
         var size = _textureSize;
-        var texelBlocks = _texelBlocks;
+        var texelBlocks = 1 << Math.Max(0, _texelShift);
         var aggregate = texelBlocks > 1 ? session as IExploredMapAggregateReadSession : null;
         var paint = _fillPaint with { Strength = _bakedShadingStrength };
         var season = _fillSeason;
@@ -1397,12 +1482,12 @@ internal sealed class MiniMapTerrainTextureModel
         }
 
         var size = _textureSize;
-        var texelBlocks = _texelBlocks;
+        var shift = _texelShift;
         var paint = _fillPaint with { Strength = _bakedShadingStrength };
         var startTexelX = cellX * _cellTexels;
         var startTexelZ = cellZ * _cellTexels;
-        var cellWorldX = _originX + ((long)startTexelX * texelBlocks);
-        var cellWorldZ = _originZ + ((long)startTexelZ * texelBlocks);
+        var cellWorldX = _originX + ToBlocks(startTexelX, shift);
+        var cellWorldZ = _originZ + ToBlocks(startTexelZ, shift);
         if (!IsWorldInRange(cellWorldX, cellWorldZ))
         {
             for (var z = 0; z < _cellTexels; z++)
@@ -1415,10 +1500,10 @@ internal sealed class MiniMapTerrainTextureModel
 
         for (var blockZ = 0; blockZ < _cellTexels; blockZ += CoarseFactor)
         {
-            var worldZ = (int)(cellWorldZ + ((long)blockZ * texelBlocks));
+            var worldZ = (int)(cellWorldZ + ToBlocks(blockZ, shift));
             for (var blockX = 0; blockX < _cellTexels; blockX += CoarseFactor)
             {
-                var worldX = (int)(cellWorldX + ((long)blockX * texelBlocks));
+                var worldX = (int)(cellWorldX + ToBlocks(blockX, shift));
                 var color = session.TryGetExploredTerrainPixel(worldX, worldZ, out var pixel)
                     ? Painter(
                         pixel,
