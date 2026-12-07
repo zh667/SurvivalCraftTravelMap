@@ -244,7 +244,7 @@ public class Lab : ModLoader
                 if (!Phone) ScreenCaptureManager.Capture(size.X > 0 ? size.X : 1280, size.Y > 0 ? size.Y : 720, name);
                 var model = modelField.GetValue(surface);
                 int MProp(string n) => model?.GetType().GetProperty(n, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(model) is int v ? v : -1;
-                shots.Add(new { name, config, zoom, blocksPerPixel = transform.BlocksPerPixel, fillSeconds = Math.Round(Time.RealTime - started, 2), minus64 = new[] { a.X, a.Y }, plus64 = new[] { b.X, b.Y }, textureSize = MProp("TextureSize"), texelBlocks = MProp("TexelBlocks"), texelsPerBlock = MProp("TexelsPerBlock"), dirty = Dirty(), pending = Pending(), baked = layer is null ? -1L : (long)layer.GetType().GetProperty("BakedCount")!.GetValue(layer)! });
+                shots.Add(new { name, config, zoom, blocksPerPixel = transform.BlocksPerPixel, fillSeconds = Math.Round(Time.RealTime - started, 2), minus64 = new[] { a.X, a.Y }, plus64 = new[] { b.X, b.Y }, textureSize = MProp("TextureSize"), textureHeight = MProp("TextureHeight"), texelBlocks = MProp("TexelBlocks"), texelsPerBlock = MProp("TexelsPerBlock"), dirty = Dirty(), pending = Pending(), baked = layer is null ? -1L : (long)layer.GetType().GetProperty("BakedCount")!.GetValue(layer)! });
                 yield return true;
                 yield return true;
                 CloseLargeMap();
