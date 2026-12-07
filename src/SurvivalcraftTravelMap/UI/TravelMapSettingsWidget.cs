@@ -204,19 +204,19 @@ public sealed class TravelMapSettingsWidget : CanvasWidget
             _compassFontScale));
 
         // ---- 2.9.1 settings batch (modelled on Diorama's settings, 2026-12-07)
-        settingsStack.Children.Add(CreateSectionLabel(TravelMapText.Get("sectionMiniMap", "小地图")));
+        settingsStack.Children.Add(CreateSectionLabel(TravelMapText.Get("sectionMiniMap", "小地图（按住 N 或长按放大）")));
         settingsStack.Children.Add(CreateBoundSliderRow(
             TravelMapText.Get("miniMapOpacity", "不透明度 %"),
             20f, 100f, 10f, "0",
             () => settings.MiniMapOpacity * 100f,
             value => settings.MiniMapOpacity = value / 100f));
         settingsStack.Children.Add(CreateBoundSliderRow(
-            TravelMapText.Get("mapTextScale", "坐标和时间文字大小"),
+            TravelMapText.Get("mapTextScale", "坐标文字大小"),
             0.6f, 2f, 0.1f, "0.0",
             () => settings.MapTextScale,
             value => settings.MapTextScale = value));
         settingsStack.Children.Add(CreateBoundSliderRow(
-            TravelMapText.Get("miniMapEnlargeScale", "放大倍数（按住 N / 长按小地图）"),
+            TravelMapText.Get("miniMapEnlargeScale", "放大倍数"),
             1.5f, 3f, 0.25f, "0.00",
             () => settings.MiniMapEnlargeScale,
             value => settings.MiniMapEnlargeScale = value));
@@ -291,10 +291,11 @@ public sealed class TravelMapSettingsWidget : CanvasWidget
             () => settings.ShowWaypointBeams,
             value => settings.ShowWaypointBeams = value));
         settingsStack.Children.Add(CreateBoundSliderRow(
-            TravelMapText.Get("waypointWorldDistance", "世界里显示距离（0=不限）"),
+            TravelMapText.Get("waypointWorldDistance", "世界里显示距离"),
             0f, 2000f, 50f, "0",
             () => settings.WaypointWorldDistance,
-            value => settings.WaypointWorldDistance = (int)MathF.Round(value)));
+            value => settings.WaypointWorldDistance = (int)MathF.Round(value),
+            zeroText: TravelMapText.Get("waypointDistanceAny", "不限")));
         settingsStack.Children.Add(CreateCycleButton(
             TravelMapText.Get("waypointLabelMode", "坐标点名字"),
             3,
@@ -604,14 +605,18 @@ public sealed class TravelMapSettingsWidget : CanvasWidget
 
     // ---- Bound sliders and cycle buttons (2.9.1 settings batch): read and written through delegates,
     // saved when a slide ends or a button is pressed, refreshed with the rest.
-    private readonly List<(SliderWidget Slider, Func<float> Read, Action<float> Assign, string Format)> _sliderBindings = [];
+    private readonly List<(SliderWidget Slider, Func<float> Read, Action<float> Assign, Func<float, string> Show)> _sliderBindings = [];
     private readonly List<(BevelledButtonWidget Button, string Label, int Count, Func<int> Read, Action<int> Assign, Func<int, string> Name)> _cycleBindings = [];
 
-    private CanvasWidget CreateBoundSliderRow(string label, float minimum, float maximum, float step, string format, Func<float> read, Action<float> assign)
+    // Labels share the row with the slider (160 px at 0.8: about 8 Chinese characters); hints go in the section title.
+    private CanvasWidget CreateBoundSliderRow(string label, float minimum, float maximum, float step, string format, Func<float> read, Action<float> assign, string? zeroText = null)
     {
         var slider = CreateSlider(minimum, maximum, read(), granularity: step);
-        slider.Text = read().ToString(format, System.Globalization.CultureInfo.InvariantCulture);
-        _sliderBindings.Add((slider, read, assign, format));
+        string Show(float value) => zeroText is not null && value == 0f
+            ? zeroText
+            : value.ToString(format, System.Globalization.CultureInfo.InvariantCulture);
+        slider.Text = Show(read());
+        _sliderBindings.Add((slider, read, assign, Show));
         return CreateSliderRow(label, slider);
     }
 
@@ -631,12 +636,12 @@ public sealed class TravelMapSettingsWidget : CanvasWidget
     private void UpdateBoundControls()
     {
         var persist = false;
-        foreach (var (slider, read, assign, format) in _sliderBindings)
+        foreach (var (slider, read, assign, show) in _sliderBindings)
         {
             if (slider.IsSliding)
             {
                 assign(slider.Value);
-                slider.Text = read().ToString(format, System.Globalization.CultureInfo.InvariantCulture);
+                slider.Text = show(read());
             }
 
             persist |= slider.SlidingCompleted;
@@ -660,10 +665,10 @@ public sealed class TravelMapSettingsWidget : CanvasWidget
 
     private void RefreshBoundControls()
     {
-        foreach (var (slider, read, _, format) in _sliderBindings)
+        foreach (var (slider, read, _, show) in _sliderBindings)
         {
             slider.Value = read();
-            slider.Text = read().ToString(format, System.Globalization.CultureInfo.InvariantCulture);
+            slider.Text = show(read());
         }
 
         foreach (var (button, label, _, read, _, name) in _cycleBindings)

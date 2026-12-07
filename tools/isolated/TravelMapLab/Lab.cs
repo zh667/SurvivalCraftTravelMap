@@ -129,6 +129,7 @@ public class Lab : ModLoader
                 "attack" => Attack(),
                 "look" => Look(),
                 "colorcheck" => ColorCheck(),
+                "settings" => SettingsBatch(),
                 _ => Season(),
             }).GetEnumerator();
             if (!script.MoveNext())
@@ -148,6 +149,279 @@ public class Lab : ModLoader
         {
             Finish(new { passed = false, mode, checks, metrics, notes, longFrames, error = e.ToString() });
         }
+    }
+
+    // ---- settings: the 2.9.1 settings batch (Diorama-style settings), pictures, checks and frame costs ----
+
+    static IEnumerable<bool> SettingsBatch()
+    {
+        foreach (var x in EnterWorld(Summer)) yield return x;
+        NoteDataRoot();
+        var settings = Field<TravelMapSettings>(Map, "_settings");
+        var terrain = GameManager.Project.FindSubsystem<SubsystemTerrain>(true);
+        var spawn = data.ComponentPlayer.ComponentBody.Position;
+        var sx = (int)MathF.Floor(spawn.X);
+        var sz = (int)MathF.Floor(spawn.Z);
+        int Top(int x, int z) => terrain.Terrain.GetTopHeight(x, z);
+
+        // Map the area first (3 x 3 steps of 64 blocks).
+        for (var dz = -1; dz <= 1; dz++)
+        {
+            for (var dx = -1; dx <= 1; dx++)
+            {
+                phase = $"explore {dx},{dz}";
+                Teleport(new Vector3(spawn.X + (dx * 64), 120f, spawn.Z + (dz * 64)));
+                foreach (var x in Seconds(3)) yield return x;
+            }
+        }
+
+        // Back over the spawn until its chunks are loaded (Top is 0 before that), then stand on the ground there.
+        Teleport(new Vector3(spawn.X, 120f, spawn.Z));
+        for (var wait = 0; wait < 20 && Top(sx, sz) < 8; wait++)
+        {
+            foreach (var x in Seconds(0.5)) yield return x;
+        }
+
+        foreach (var x in Seconds(2)) yield return x;
+        Check(Top(sx, sz) >= 8, $"the spawn's ground is loaded (top {Top(sx, sz)})");
+
+        // Saved points in a ring 25 and 70 blocks away (16), plus 8 far ones.
+        var ground = new Vector3(sx + 0.5f, Top(sx, sz) + 1.05f, sz + 0.5f);
+        Teleport(ground);
+        var repository = FieldOrNull(Map, "_waypointRepository")!;
+        var add = repository.GetType().GetMethod("Add")!;
+        var setColor = repository.GetType().GetMethod("SetColor")!;
+        for (var i = 0; i < 24; i++)
+        {
+            var angle = i * MathF.PI / 4f + (i >= 8 ? 0.4f : 0f);
+            var r = i < 8 ? 25f : i < 16 ? 70f : 400f;
+            var wx = (int)MathF.Floor(ground.X + (r * MathF.Cos(angle)));
+            var wz = (int)MathF.Floor(ground.Z + (r * MathF.Sin(angle)));
+            var point = add.Invoke(repository, [$"点{i + 1}", new System.Numerics.Vector3(wx + 0.5f, (Top(wx, wz) is > 8 and var t ? t : (int)ground.Y) + 1f, wz + 0.5f)])!;
+            setColor.Invoke(repository, [(Guid)point.GetType().GetProperty("Id")!.GetValue(point)!, i % 9]);
+        }
+
+        Map.GetType().GetField("_waypoints", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(Map, repository.GetType().GetMethod("GetAll")!.Invoke(repository, null));
+        data.SpawnPosition = new Vector3(ground.X + 12f, ground.Y, ground.Z + 8f);
+        foreach (var x in Seconds(3)) yield return x;
+
+        // Frame cost: everything new off, then everything on (minimap visible, standing still).
+        void AllNew(bool on)
+        {
+            settings.ShowWaypointsInWorld = on;
+            settings.ShowWaypointBeams = on;
+            settings.ShowChunkGrid = on;
+            settings.ShowSpawnMarker = on;
+            settings.MiniMapOpacity = on ? 0.6f : 1f;
+            settings.PlayerArrowColor = on ? 1 : 0;
+            settings.PlayerArrowScale = on ? 1.4f : 1f;
+            settings.MapTextScale = on ? 1.4f : 1f;
+            settings.WaypointLabelMode = on ? 1 : 0;
+        }
+
+        AllNew(false);
+        phase = "frames off";
+        foreach (var x in Seconds(2)) yield return x;
+        frameLog = [];
+        foreach (var x in Seconds(10)) yield return x;
+        metrics["frames_newOff"] = Stats(frameLog);
+        Shot("settings_world_off");
+        Shot("settings_minimap_off");
+        phase = "after shots";
+        frameLog = [];
+        foreach (var x in Seconds(1)) yield return x;
+        metrics["worstFrameRightAfterTwoShots"] = Math.Round(frameLog.Max(), 1);
+        // One at a time, to see which one costs a long frame when it comes on.
+        var steps = new (string Name, Action Apply)[]
+        {
+            ("worldPoints", () => settings.ShowWaypointsInWorld = true),
+            ("beams", () => settings.ShowWaypointBeams = true),
+            ("chunkGrid", () => settings.ShowChunkGrid = true),
+            ("spawnMarker", () => settings.ShowSpawnMarker = true),
+            ("opacity", () => settings.MiniMapOpacity = 0.6f),
+            ("arrow", () => { settings.PlayerArrowColor = 1; settings.PlayerArrowScale = 1.4f; }),
+            ("textScale", () => settings.MapTextScale = 1.4f),
+            ("labelsAlways", () => settings.WaypointLabelMode = 1),
+        };
+        var stepCosts = new Dictionary<string, object>();
+        foreach (var (name, apply) in steps)
+        {
+            phase = "on: " + name;
+            apply();
+            frameLog = [];
+            foreach (var x in Seconds(1.5)) yield return x;
+            var worst = frameLog.Count == 0 ? 0 : frameLog.Max();
+            stepCosts[name] = Math.Round(worst, 1);
+        }
+
+        metrics["worstFrameAfterEachStep"] = stepCosts;
+
+        // Where the first draw's long frame comes from: off and on again, then names never drawn before (new Chinese
+        // characters, then plain ASCII). The list is swapped in as the component would after a rename.
+        var waypointsField = Map.GetType().GetField("_waypoints", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var original = (System.Collections.IList)waypointsField.GetValue(Map)!;
+        var withName = original[0]!.GetType().GetMethod("<Clone>$")!;
+        object Renamed(Func<int, string> name)
+        {
+            var list = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(original[0]!.GetType()))!;
+            for (var i = 0; i < original.Count; i++)
+            {
+                var copy = withName.Invoke(original[i], null)!;
+                copy.GetType().GetProperty("Name")!.SetValue(copy, name(i));
+                list.Add(copy);
+            }
+
+            return list;
+        }
+
+        var firstDraw = new Dictionary<string, object>();
+        foreach (var (name, apply) in new (string, Action)[]
+        {
+            ("offAndOn", () => { settings.ShowWaypointsInWorld = false; }),
+            ("onAgain", () => { settings.ShowWaypointsInWorld = true; }),
+            ("newChinese", () => waypointsField.SetValue(Map, Renamed(i => "鹰隼雁鹤鸥鹭鸽鹊燕雀鸾凤麒麟貔貅狻猊螭蛟鲲鹏犀象豹".Substring(i % 24, 1) + "营"))),
+            ("newAscii", () => waypointsField.SetValue(Map, Renamed(i => $"Camp{i + 100}"))),
+        })
+        {
+            phase = "first draw: " + name;
+            apply();
+            frameLog = [];
+            foreach (var x in Seconds(1.5)) yield return x;
+            firstDraw[name] = Math.Round(frameLog.Count == 0 ? 0 : frameLog.Max(), 1);
+        }
+
+        metrics["worstFrameFirstDraw"] = firstDraw;
+        waypointsField.SetValue(Map, original);
+        AllNew(true);
+        phase = "frames on";
+        foreach (var x in Seconds(2)) yield return x;
+        frameLog = [];
+        foreach (var x in Seconds(10)) yield return x;
+        metrics["frames_newOn"] = Stats(frameLog);
+        metrics["groundPosition"] = $"{ground.X:0.0},{ground.Y:0.00},{ground.Z:0.0} now {data.ComponentPlayer.ComponentBody.Position.Y:0.00}";
+        Shot("settings_world_on");
+
+        // Saved point drawing alone, timed over many draws.
+        var drawer = FieldOrNull(Map, "_worldWaypoints");
+        metrics["worldWaypointsBroken"] = Map.GetType().GetField("_worldWaypointsBroken", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(Map)!;
+        Check(!(bool)metrics["worldWaypointsBroken"], "saved points in the world draw without error");
+
+        // Turned to face a point north-east and one near the ground, then without beams.
+        settings.ShowWaypointBeams = false;
+        foreach (var x in Seconds(1)) yield return x;
+        Shot("settings_world_nobeam");
+        settings.ShowWaypointBeams = true;
+
+        // Enlarged minimap (as a long press does on a phone).
+        var miniMap = Field<MiniMapRenderer>(Map, "_miniMap");
+        miniMap.TouchEnlarged = true;
+        foreach (var x in Seconds(2)) yield return x;
+        Check(miniMap.IsEnlarged && miniMap.EffectiveSize == (int)MathF.Round(settings.MiniMapSize * settings.MiniMapEnlargeScale), $"minimap enlarged to {miniMap.EffectiveSize}");
+        Shot("settings_minimap_enlarged");
+        miniMap.TouchEnlarged = false;
+        foreach (var x in Seconds(1)) yield return x;
+        Check(!miniMap.IsEnlarged, "minimap back to its size");
+
+        // Large map: grid, spawn house, coloured points with names; frames with the grid on and off.
+        var dialog = OpenLargeMap(new Vector2(ground.X, ground.Z));
+        var mapSettings = FieldOrNull(dialog, "_settings")!;
+        mapSettings.GetType().GetProperty("LargeMapBlocksPerPixel")!.SetValue(mapSettings, 0.5f);
+        foreach (var x in Seconds(3)) yield return x;
+        frameLog = [];
+        foreach (var x in Seconds(6)) yield return x;
+        metrics["frames_large_gridOn"] = Stats(frameLog);
+        Shot("settings_large_grid");
+        settings.ShowChunkGrid = false;
+        frameLog = [];
+        foreach (var x in Seconds(6)) yield return x;
+        metrics["frames_large_gridOff"] = Stats(frameLog);
+        settings.ShowChunkGrid = true;
+
+        // The settings page, scrolled through.
+        var settingsWidget = Field<Widget>(dialog, "_settingsWidget");
+        settingsWidget.IsVisible = true;
+        foreach (var x in Seconds(1)) yield return x;
+        var scroll = FindScroll(settingsWidget);
+        var shots = 0;
+        if (scroll is not null)
+        {
+            for (var position = 0f; position < 4000f && shots < 12; position += 300f, shots++)
+            {
+                scroll.ScrollPosition = position;
+                foreach (var x in Seconds(0.6)) yield return x;
+                if (shots > 0 && MathF.Abs(scroll.ScrollPosition - (position - 300f)) < 1f) break;
+                Shot($"settings_page_{shots:00}");
+            }
+        }
+
+        metrics["settingsPageShots"] = shots;
+        settingsWidget.IsVisible = false;
+        CloseLargeMap();
+        foreach (var x in Seconds(1)) yield return x;
+
+        // Automatic cave view: a room 20 blocks under the spawn's ground; in, out, and a hand-picked view.
+        var view = FieldOrNull(Map, "_mapViewState")!;
+        string Mode() => view.GetType().GetProperty("Mode")!.GetValue(view)!.ToString()!;
+        var gy = Top(sx, sz);
+        for (var y = gy - 22; y <= gy - 19; y++)
+            for (var dz = -2; dz <= 2; dz++)
+                for (var dx = -2; dx <= 2; dx++)
+                    terrain.ChangeCell(sx + dx, y, sz + dz, 0);
+        var below = new Vector3(sx + 0.5f, gy - 21.95f, sz + 0.5f);
+        Teleport(below);
+        foreach (var x in Seconds(1.5)) yield return x;
+        metrics["caveAuto_in"] = Mode();
+        Check(Mode() == "Cave", $"underground the maps switch to the caves ({Mode()})");
+        Shot("settings_minimap_cave");
+        view.GetType().GetMethod("ShowSurface")!.Invoke(view, null);
+        view.GetType().GetMethod("MarkChosenByHand")!.Invoke(view, null);
+        foreach (var x in Seconds(1.5)) yield return x;
+        Check(Mode() == "Surface", $"a view picked by hand holds underground ({Mode()})");
+        var detector = FieldOrNull(Map, "_autoCave")!;
+        string CaveState()
+        {
+            var p = data.ComponentPlayer.ComponentBody.Position;
+            var eye = (int)MathF.Floor(p.Y + (data.ComponentPlayer.ComponentBody.BoxSize.Y * 0.9f));
+            var solid = new List<int>();
+            for (var y = eye + 1; y <= eye + 48; y++)
+            {
+                var v = terrain.Terrain.GetCellValue((int)MathF.Floor(p.X), y, (int)MathF.Floor(p.Z));
+                var c = Terrain.ExtractContents(v);
+                if (c != 0 && BlocksManager.Blocks[c].IsCollidable_(v)) solid.Add(y - eye);
+            }
+            var held = view.GetType().GetField("_chosenWhileUnderground", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view);
+            return $"pos {p.X:0.0},{p.Y:0.00},{p.Z:0.0} eye {eye} solid above +[{string.Join(",", solid.Take(8))}] detector {detector.GetType().GetProperty("Underground")!.GetValue(detector)} held {held?.ToString() ?? "-"} mode {Mode()}";
+        }
+
+        Teleport(ground);
+        foreach (var x in Seconds(1.5)) yield return x;
+        metrics["caveAuto_outAfterHand"] = CaveState();
+        Teleport(below);
+        foreach (var x in Seconds(1.5)) yield return x;
+        metrics["caveAuto_inAgain"] = CaveState();
+        Check(Mode() == "Cave", $"going in again switches to the caves ({Mode()})");
+        Teleport(ground);
+        foreach (var x in Seconds(1.5)) yield return x;
+        metrics["caveAuto_out"] = Mode();
+        Check(Mode() == "Surface", $"out in the open the maps go back to the surface ({Mode()})");
+
+        // Under a 1-block roof: still the surface.
+        for (var dz = -2; dz <= 2; dz++)
+            for (var dx = -2; dx <= 2; dx++)
+                terrain.ChangeCell(sx + dx, (int)ground.Y + 3, sz + dz, 3);
+        foreach (var x in Seconds(1.5)) yield return x;
+        Check(Mode() == "Surface", $"a roof is not a cave ({Mode()})");
+        _ = drawer;
+    }
+
+    static ScrollPanelWidget? FindScroll(Widget widget)
+    {
+        if (widget is ScrollPanelWidget scroll) return scroll;
+        if (widget is ContainerWidget container)
+            foreach (var child in container.Children)
+                if (FindScroll(child) is { } found) return found;
+        return null;
     }
 
     // ---- look: before/after pictures of the map's colours -------------------------------------

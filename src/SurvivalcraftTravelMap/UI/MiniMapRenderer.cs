@@ -1359,7 +1359,7 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
                 _coordinateText,
                 new NVector2(8f, viewport.Y + MiniMapRenderer.InformationSecondLineBaseline),
                 color,
-                CoordinateTextScale * _settings.MapTextScale,
+                FitTextScale(_coordinateText, CoordinateTextScale * _settings.MapTextScale, viewport.X - 16f),
                 MapTextAlignment.BottomLeft);
             return;
         }
@@ -1369,6 +1369,11 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
             ? new NVector2(viewport.X / 2f, viewport.Y * 0.78f)
             : new NVector2(10f, viewport.Y - 12f);
         var coordinateScale = CoordinateTextScale * _settings.MapTextScale;
+        if (!centered)
+        {
+            coordinateScale = FitTextScale(_coordinateText, coordinateScale, viewport.X - 20f);
+        }
+
         if (centered && _shapeGeometry is not null)
         {
             var availableWidth = MathF.Max(1f, _shapeGeometry.HorizontalSpanAt(coordinatePosition.Y - 6f) - 12f);
@@ -1713,6 +1718,16 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
             TravelMapPalette.SnowText,
             centered ? MapTextAlignment.BottomCenter : MapTextAlignment.BottomRight,
             CoordinateTextScale * _settings.MapTextScale);
+    }
+
+    /// <summary>
+    /// The text size setting made smaller where the line would run past <paramref name="width"/>
+    /// (about 8 pixels a character at scale 1, as the round map's check estimates).
+    /// </summary>
+    private static float FitTextScale(string text, float scale, float width)
+    {
+        var estimated = MathF.Max(1f, text.Length * 8f * scale);
+        return scale * MathF.Min(1f, MathF.Max(1f, width) / estimated);
     }
 
     private float GetBottomOverlayHeight()
