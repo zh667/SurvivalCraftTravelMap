@@ -35,6 +35,7 @@
     "mapLookOblique": "3D",
     "useTextureGrain": "Draw block texture grain when zoomed in",
     "mapLighting": "Lighting (shadows, corner and step shading)",
+    "shadowsFollowSun": "Shadows follow the sun (morning and evening differ, faint at night)",
     "sectionMiniMap": "Minimap (hold N or long-press to enlarge)",
     "miniMapOpacity": "Opacity %",
     "mapTextScale": "Text size",

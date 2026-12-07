@@ -35,6 +35,7 @@
     "mapLookOblique": "3D",
     "useTextureGrain": "ज़ूम करने पर ब्लॉक बनावट के दाने दिखाएँ",
     "mapLighting": "रोशनी (छाया, कोनों और सीढ़ियों की छाया)",
+    "shadowsFollowSun": "छाया सूरज के साथ चले (सुबह-शाम अलग, रात में हल्की)",
     "sectionMiniMap": "मिनीमैप (बड़ा करने को N या देर तक दबाएँ)",
     "miniMapOpacity": "अपारदर्शिता %",
     "mapTextScale": "अक्षर आकार",

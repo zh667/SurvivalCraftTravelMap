@@ -76,6 +76,9 @@ public sealed class TravelMapSettings
     /// <summary>Close up, draw each block's top with its texture's light and dark grain (off: one colour per top).</summary>
     public bool UseTextureGrain { get; set; }
 
+    /// <summary>Shadows and slopes lit by the game's sun of the moment (off: the fixed north-west sun).</summary>
+    public bool ShadowsFollowSun { get; set; } = true;
+
     public bool AcceptTeleportInvitations { get; set; } = true;
 
     public bool ShowCreatureMarkers { get; set; } = true;
@@ -192,6 +195,7 @@ public sealed class TravelMapSettings
         HeightShadingStyle = defaults.HeightShadingStyle;
         MapLook = defaults.MapLook;
         UseTextureGrain = defaults.UseTextureGrain;
+        ShadowsFollowSun = defaults.ShadowsFollowSun;
         ShowCreatureMarkers = defaults.ShowCreatureMarkers;
         ShowBirdMarkers = defaults.ShowBirdMarkers;
         ShowFishMarkers = defaults.ShowFishMarkers;

@@ -235,14 +235,20 @@ public sealed class TileStoreMapPixelSource :
     private readonly LinkedList<(int X, int Z)> _snapshotLru = [];
     private readonly Dictionary<LodCacheKey, LodCacheEntry> _lodCache = [];
     private readonly LinkedList<LodCacheKey> _lodLru = [];
+    private readonly LiveLightLayer? _live;
     private int _cachedLodSampleCount;
 
-    public TileStoreMapPixelSource(ExplorationTileStore store, int snapshotCapacity = 128)
-        : this(new StoreTileProvider(store), snapshotCapacity)
+    /// <param name="liveLight">The surface map: its light follows the sun (<see cref="LiveLightLayer"/>).</param>
+    public TileStoreMapPixelSource(ExplorationTileStore store, int snapshotCapacity = 128, bool liveLight = false)
+        : this(new StoreTileProvider(store), snapshotCapacity, liveLight)
     {
     }
 
-    internal TileStoreMapPixelSource(IMapTileProvider provider, int snapshotCapacity = 128)
+    internal TileStoreMapPixelSource(
+        IMapTileProvider provider,
+        int snapshotCapacity = 128,
+        bool liveLight = false,
+        bool liveLightInBackground = true)
     {
         _provider = provider ?? throw new ArgumentNullException(nameof(provider));
         if (snapshotCapacity <= 0)
@@ -251,7 +257,19 @@ public sealed class TileStoreMapPixelSource :
         }
 
         _snapshotCapacity = snapshotCapacity;
+        if (liveLight)
+        {
+            _live = new LiveLightLayer(
+                (tileX, tileZ) => _provider.IsKnownTile(tileX, tileZ) ? GetSnapshot(tileX, tileZ) : null,
+                _provider.GetTileMutationVersion,
+                background: liveLightInBackground);
+        }
     }
+
+    /// <summary>The live sun's light over this map, or null (caves, tests).</summary>
+    internal LiveLightLayer? LiveLight => _live;
+
+    private bool LiveLightActive => _live is not null && LiveLightLayer.IsActive;
 
     internal long SnapshotCloneCount { get; private set; }
 
@@ -268,10 +286,27 @@ public sealed class TileStoreMapPixelSource :
 
     public IExploredMapReadSession BeginReadSession() => new ReadSession(this);
 
-    long IExploredMapTileVersionSource.MutationVersion => _provider.MutationVersion;
+    long IExploredMapTileVersionSource.MutationVersion =>
+        LiveLightActive ? _provider.MutationVersion + _live!.ChangeVersion : _provider.MutationVersion;
 
     long IExploredMapTileVersionSource.GetTileMutationVersion(int tileX, int tileZ) =>
-        _provider.GetTileMutationVersion(tileX, tileZ);
+        GetDrawnVersion(tileX, tileZ);
+
+    private long GetDrawnVersion(int tileX, int tileZ) =>
+        LiveLightActive ? _live!.GetTileVersion(tileX, tileZ) : _provider.GetTileMutationVersion(tileX, tileZ);
+
+    /// <summary>
+    /// The tile as drawn: under the live sun, lit by it. <paramref name="queue"/> lets a tile drawn
+    /// closely (a block or two per texel) have its light worked out.
+    /// </summary>
+    private MapTileSnapshot GetDrawnSnapshot(int tileX, int tileZ, bool queue)
+    {
+        var stored = GetSnapshot(tileX, tileZ);
+        return LiveLightActive ? _live!.Resolve(tileX, tileZ, stored, queue) : stored;
+    }
+
+    /// <summary>Zoomed further out than this many blocks per texel, the live light is not worked out.</summary>
+    internal const int LiveLightMaximumStride = 2;
 
     public IReadOnlyList<MapTileCoordinate> GetKnownTiles(MapTileRegion region) =>
         _provider.GetKnownTiles(region);
@@ -312,7 +347,7 @@ public sealed class TileStoreMapPixelSource :
         lock (_sync)
         {
             var key = LodCacheKey.From(plan, stride);
-            var mutationVersion = _provider.GetTileMutationVersion(plan.Tile.X, plan.Tile.Z);
+            var mutationVersion = GetDrawnVersion(plan.Tile.X, plan.Tile.Z);
             if (_lodCache.TryGetValue(key, out var cached))
             {
                 if (cached.MutationVersion == mutationVersion)
@@ -331,7 +366,7 @@ public sealed class TileStoreMapPixelSource :
 
             remainingNewTiles--;
             var generation = mutationVersion;
-            var snapshot = GetSnapshot(plan.Tile.X, plan.Tile.Z);
+            var snapshot = GetDrawnSnapshot(plan.Tile.X, plan.Tile.Z, queue: stride <= LiveLightMaximumStride);
             var columns = checked(((plan.EndX - plan.StartX) / stride) + 1);
             var rows = checked(((plan.EndZ - plan.StartZ) / stride) + 1);
             var cells = new LodCell[checked(columns * rows)];
@@ -356,7 +391,7 @@ public sealed class TileStoreMapPixelSource :
                 }
             }
 
-            if (_provider.GetTileMutationVersion(plan.Tile.X, plan.Tile.Z) != generation)
+            if (GetDrawnVersion(plan.Tile.X, plan.Tile.Z) != generation)
             {
                 return null;
             }
@@ -418,6 +453,7 @@ public sealed class TileStoreMapPixelSource :
                 var last = _snapshotLru.Last!;
                 _snapshotCache.Remove(last.Value);
                 _snapshotLru.RemoveLast();
+                _live?.Forget(last.Value.X, last.Value.Z);
             }
 
             return captured.Snapshot;
@@ -445,7 +481,7 @@ public sealed class TileStoreMapPixelSource :
         private int _memoTileZ = int.MinValue;
         private MapTileSnapshot? _memoSnapshot;
 
-        private bool TryResolveTile(int tileX, int tileZ, out MapTileSnapshot snapshot)
+        private bool TryResolveTile(int tileX, int tileZ, out MapTileSnapshot snapshot, bool close = true)
         {
             if (tileX == _memoTileX && tileZ == _memoTileZ)
             {
@@ -469,7 +505,7 @@ public sealed class TileStoreMapPixelSource :
             }
             else
             {
-                snapshot = source.GetSnapshot(tileX, tileZ);
+                snapshot = source.GetDrawnSnapshot(tileX, tileZ, queue: close);
                 _tiles.Add(key, snapshot);
             }
 
@@ -530,7 +566,8 @@ public sealed class TileStoreMapPixelSource :
                 return false;
             }
 
-            if (!TryResolveTile(coordinate.TileX, coordinate.TileZ, out var snapshot))
+            var close = width <= LiveLightMaximumStride && height <= LiveLightMaximumStride;
+            if (!TryResolveTile(coordinate.TileX, coordinate.TileZ, out var snapshot, close))
             {
                 pixel = default;
                 return false;

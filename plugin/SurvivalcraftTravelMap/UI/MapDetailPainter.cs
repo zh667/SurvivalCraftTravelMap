@@ -41,10 +41,18 @@ internal sealed class MapDetailPainter
     internal const int OutlineRise = 2;
 
     private const int Unknown = int.MinValue;
-    private static readonly float SunDx = MathF.Cos(MathF.PI / 4f);
-    private static readonly float SunDz = MathF.Sin(MathF.PI / 4f);
-    private static readonly float SunRise = MathF.Tan(38f * MathF.PI / 180f);
     private const float RayStep = 0.25f;
+
+    // The light of the fill in progress (LiveSun.Current: the game's sun, or the fixed north-west one).
+    private float _sunDx;
+    private float _sunDz;
+    private float _sunRise;
+    private float _shadowFloor;
+    private byte _shadowByte;
+
+    // Where the blocks being filled start in the grid: after the reach on a side the light stands on.
+    private int _coreX;
+    private int _coreZ;
 
     private MapTerrainPixel[] _pixels = [];
     private bool[] _found = [];
@@ -92,8 +100,16 @@ internal sealed class MapDetailPainter
         int targetStart,
         int stride)
     {
-        // The core and its ring are read whole; the reach toward the sun (+X, +Z) only when some
-        // block in the core has a shadow edge to draw.
+        // The core and its ring are read whole; the reach toward the light only when some block in
+        // the core has a shadow edge to draw.
+        var light = LiveSun.Current;
+        _sunDx = light.Dx;
+        _sunDz = light.Dz;
+        _sunRise = light.Rise;
+        _shadowFloor = light.ShadowFloor;
+        _shadowByte = (byte)Math.Clamp((int)MathF.Round(255f * _shadowFloor), 0, 255);
+        _coreX = _sunDx < 0f ? Reach : Ring;
+        _coreZ = _sunDz < 0f ? Reach : Ring;
         var sideX = Ring + blocksX + Reach;
         var sideZ = Ring + blocksZ + Reach;
         if (_sideX * _sideZ < sideX * sideZ)
@@ -107,14 +123,14 @@ internal sealed class MapDetailPainter
         _sideZ = sideZ;
         _heights.AsSpan(0, sideX * sideZ).Fill(Unknown);
         _found.AsSpan(0, sideX * sideZ).Clear();
-        var originX = worldX - Ring;
-        var originZ = worldZ - Ring;
+        var originX = worldX - _coreX;
+        var originZ = worldZ - _coreZ;
         var innerX = blocksX + (2 * Ring);
         var innerZ = blocksZ + (2 * Ring);
         _maximumHeight = Unknown;
-        for (var gz = 0; gz < innerZ; gz++)
+        for (var gz = _coreZ - Ring; gz < _coreZ - Ring + innerZ; gz++)
         {
-            for (var gx = 0; gx < innerX; gx++)
+            for (var gx = _coreX - Ring; gx < _coreX - Ring + innerX; gx++)
             {
                 Read(session, originX, originZ, gx, gz);
             }
@@ -129,8 +145,8 @@ internal sealed class MapDetailPainter
         {
             for (var bx = 0; bx < blocksX; bx++)
             {
-                var gx = bx + Ring;
-                var gz = bz + Ring;
+                var gx = bx + _coreX;
+                var gz = bz + _coreZ;
                 var index = (gz * sideX) + gx;
                 var blockStart = targetStart + (bz * n * stride) + (bx * n);
                 if (!_found[index])
@@ -194,7 +210,7 @@ internal sealed class MapDetailPainter
 
                 if (shadowEdge && !reachRead)
                 {
-                    ReadReach(session, originX, originZ, innerX, innerZ);
+                    ReadReach(session, originX, originZ);
                     reachRead = true;
                 }
 
@@ -237,19 +253,24 @@ internal sealed class MapDetailPainter
     }
 
     /// <summary>Reads the heights toward the sun, past the core and its ring.</summary>
-    private void ReadReach(IExploredMapReadSession session, int originX, int originZ, int innerX, int innerZ)
+    private void ReadReach(IExploredMapReadSession session, int originX, int originZ)
     {
+        // Everything but the core and its ring, which were read first.
         for (var gz = 0; gz < _sideZ; gz++)
         {
             for (var gx = 0; gx < _sideX; gx++)
             {
-                if (gx >= innerX || gz >= innerZ)
+                if (!IsInner(gx, gz))
                 {
                     Read(session, originX, originZ, gx, gz);
                 }
             }
         }
     }
+
+    private bool IsInner(int gx, int gz) =>
+        gx >= _coreX - Ring && gx < _sideX - (_coreX == Ring ? Reach - Ring : 0)
+        && gz >= _coreZ - Ring && gz < _sideZ - (_coreZ == Ring ? Reach - Ring : 0);
 
     private int HeightAt(int gx, int gz) =>
         (uint)gx < (uint)_sideX && (uint)gz < (uint)_sideZ ? _heights[(gz * _sideX) + gx] : Unknown;
@@ -272,7 +293,7 @@ internal sealed class MapDetailPainter
     /// </summary>
     private bool IsShadowEdge(int gx, int gz, byte sun)
     {
-        if (sun != 0 && sun != byte.MaxValue)
+        if (sun != _shadowByte && sun != byte.MaxValue)
         {
             return true;
         }
@@ -306,14 +327,14 @@ internal sealed class MapDetailPainter
         var startY = height + 1f;
         for (var travelled = RayStep; travelled <= Reach; travelled += RayStep)
         {
-            var rayY = startY + (travelled * SunRise);
+            var rayY = startY + (travelled * _sunRise);
             if (rayY > _maximumHeight + 1)
             {
                 return 1f;
             }
 
-            var cx = (int)MathF.Floor(x + (SunDx * travelled));
-            var cz = (int)MathF.Floor(z + (SunDz * travelled));
+            var cx = (int)MathF.Floor(x + (_sunDx * travelled));
+            var cz = (int)MathF.Floor(z + (_sunDz * travelled));
             if ((uint)cx >= (uint)_sideX || (uint)cz >= (uint)_sideZ)
             {
                 return recorded;
@@ -322,7 +343,7 @@ internal sealed class MapDetailPainter
             var other = _heights[(cz * _sideX) + cx];
             if (other != Unknown && other + 1 > rayY)
             {
-                return 0f;
+                return _shadowFloor;
             }
         }
 

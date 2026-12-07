@@ -538,7 +538,8 @@ public sealed class TravelMapComponent : Component, IUpdateable, IDrawable
                     var position = Player.ComponentBody.Position;
                     return new Vector3(position.X, position.Y, position.Z);
                 });
-            var surfaceSource = new TileStoreMapPixelSource(_tileStore);
+            var surfaceSource = new TileStoreMapPixelSource(_tileStore, liveLight: true);
+            SurfacePixelSource = surfaceSource;
             state.PixelSource = new MapViewPixelSource(
                 surfaceSource,
                 () => _mapViewState?.Mode ?? MapViewMode.Surface,
@@ -1027,6 +1028,9 @@ public sealed class TravelMapComponent : Component, IUpdateable, IDrawable
 
     private SubsystemGameInfo? _seasonGameInfo;
 
+    /// <summary>The surface map's pixels (the isolated lab reads its live light).</summary>
+    internal TileStoreMapPixelSource? SurfacePixelSource { get; private set; }
+
     /// <summary>
     /// Publishes the world's season to every map surface. Reading two fields a frame is cheaper
     /// than any throttling; the surfaces only repaint when the value actually changes (about every
@@ -1049,6 +1053,41 @@ public sealed class TravelMapComponent : Component, IUpdateable, IDrawable
                 // SubsystemWeather freezes and snows every chunk as it loads (ChunkInitialized), snow
                 // forced only when weather effects are on.
                 SnowFallsOnLoad: settings.AreWeatherEffectsEnabled);
+
+        UpdateLiveSun(settings);
+    }
+
+    /// <summary>
+    /// Publishes the sun the maps are lit by (docs/plans/2026-12-07-live-sun-plan.md): the game's
+    /// sun or moon at the time of day and year, or the fixed north-west sun when shadows don't
+    /// follow the sun or the map is flat. The maps only work their light out again when the sun
+    /// has moved a step (a sixtieth of a day).
+    /// </summary>
+    private void UpdateLiveSun(WorldSettings? worldSettings)
+    {
+        var current = LiveSun.Current;
+        if (_settings is not { ShadowsFollowSun: true } settings
+            || settings.MapLook == global::SurvivalcraftTravelMap.Map.MapLook.Flat
+            || worldSettings is null
+            || TimeOfDay is null)
+        {
+            if (current.Live)
+            {
+                LiveSun.Current = MapLight.Fixed;
+            }
+
+            return;
+        }
+
+        var light = MapLight.ForTime(
+            TimeOfDay.TimeOfDay,
+            TimeOfDay.Midday,
+            worldSettings.TimeOfYear,
+            SubsystemSeasons.MidSummer);
+        if (light.Key != current.Key)
+        {
+            LiveSun.Current = light;
+        }
     }
 
     /// <summary>
@@ -2330,6 +2369,7 @@ public sealed class TravelMapComponent : Component, IUpdateable, IDrawable
         _explorationRecorder = null;
         _reliefBaker = null;
         _reliefBakeTask = null;
+        LiveSun.Current = MapLight.Fixed;
         _caveSampler = null;
         _explorationCoverageProbe = null;
         _mapViewState = null;

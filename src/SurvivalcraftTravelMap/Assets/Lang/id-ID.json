@@ -35,6 +35,7 @@
     "mapLookOblique": "3D",
     "useTextureGrain": "Tampilkan butiran tekstur blok saat diperbesar",
     "mapLighting": "Pencahayaan (bayangan, sudut dan undakan)",
+    "shadowsFollowSun": "Bayangan mengikuti matahari (pagi dan sore berbeda, samar di malam hari)",
     "sectionMiniMap": "Peta mini (tahan N atau tekan lama: perbesar)",
     "miniMapOpacity": "Kepekatan %",
     "mapTextScale": "Ukuran teks",

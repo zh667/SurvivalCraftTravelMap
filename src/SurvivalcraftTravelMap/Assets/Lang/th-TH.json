@@ -35,6 +35,7 @@
     "mapLookOblique": "3 มิติ",
     "useTextureGrain": "แสดงลายพื้นผิวบล็อกเมื่อซูมเข้า",
     "mapLighting": "แสงเงา (เงา มุม และขั้นบันได)",
+    "shadowsFollowSun": "เงาเคลื่อนตามดวงอาทิตย์ (เช้าเย็นต่างกัน กลางคืนจาง)",
     "sectionMiniMap": "แผนที่ย่อ (กด N หรือกดค้างเพื่อขยาย)",
     "miniMapOpacity": "ความทึบ %",
     "mapTextScale": "ขนาดตัวอักษร",

@@ -35,6 +35,7 @@
     "mapLookOblique": "3D",
     "useTextureGrain": "Mostrar o grão da textura ao aproximar",
     "mapLighting": "Iluminação (sombras, cantos e degraus)",
+    "shadowsFollowSun": "As sombras seguem o sol (mudam de manhã e à tarde, fracas à noite)",
     "sectionMiniMap": "Minimapa (segure N ou toque longo: ampliar)",
     "miniMapOpacity": "Opacidade %",
     "mapTextScale": "Tamanho do texto",

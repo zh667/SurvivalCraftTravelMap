@@ -754,6 +754,18 @@ public sealed class MapTileSnapshot
     private readonly byte[] _relief;
     private readonly Lazy<RegionSums> _regionSums;
 
+    // The live sun's light over the stored relief (docs/plans/2026-12-07-live-sun-plan.md): per
+    // pixel share of sun and slope shade worked out for the sun of the moment (a shade of 0 keeps
+    // the recorded values), or, where none is worked out yet, how much of the recorded light and
+    // shade shows (1 shows it all).
+    private readonly byte[]? _lightSun;
+    private readonly byte[]? _lightShade;
+    private readonly float _contrast = 1f;
+
+    // The stored snapshot a lit one was made from: its region sums are shared but for the two
+    // that the light changes, so a new sun step costs two integrals a tile rather than fourteen.
+    private readonly MapTileSnapshot? _base;
+
     internal MapTileSnapshot(
         int tileX,
         int tileZ,
@@ -794,6 +806,78 @@ public sealed class MapTileSnapshot
         _regionSums = new Lazy<RegionSums>(CreateRegionSums, LazyThreadSafetyMode.ExecutionAndPublication);
     }
 
+    private MapTileSnapshot(MapTileSnapshot source, byte[]? lightSun, byte[]? lightShade, float contrast)
+        : this(source.TileX, source.TileZ, source._explored, source._colors, source._heightShades, source._seasons, source._relief)
+    {
+        _lightSun = lightSun;
+        _lightShade = lightShade;
+        _contrast = contrast;
+        _base = source._base ?? source;
+    }
+
+    /// <summary>This snapshot lit by a worked-out sun: <paramref name="shade"/> 0 keeps a pixel's recorded light.</summary>
+    internal MapTileSnapshot WithLight(byte[] sun, byte[] shade)
+    {
+        if (sun.Length != MapTile.Size * MapTile.Size || shade.Length != sun.Length)
+        {
+            throw new ArgumentException("A light layer covers the whole tile.", nameof(sun));
+        }
+
+        return new MapTileSnapshot(this, sun, shade, 1f);
+    }
+
+    /// <summary>This snapshot with its recorded light and shade shown at <paramref name="contrast"/> (0 flat, 1 as recorded).</summary>
+    internal MapTileSnapshot WithContrast(float contrast) =>
+        new(this, null, null, Math.Clamp(contrast, 0f, 1f));
+
+    /// <summary>The recorded surface height of an explored pixel with relief.</summary>
+    internal bool TryGetSurfaceHeight(int x, int z, out int height)
+    {
+        var index = (z * MapTile.Size) + x;
+        var encoded = _relief[index * MapRelief.ByteCount];
+        if (encoded == 0 || (_explored[index >> 3] & (1 << (index & 7))) == 0)
+        {
+            height = 0;
+            return false;
+        }
+
+        height = encoded - 1;
+        return true;
+    }
+
+    /// <summary>The slope shade a pixel is drawn with: the live sun's where worked out.</summary>
+    private byte ShadeAt(int index)
+    {
+        var stored = _heightShades[index];
+        if (_lightShade is not null)
+        {
+            var live = _lightShade[index];
+            return live != 0 && stored != 0 ? live : stored;
+        }
+
+        return _contrast < 1f && stored != 0 ? ContrastShade(stored, _contrast) : stored;
+    }
+
+    /// <summary>The share of sun a pixel is drawn with.</summary>
+    private byte SunAt(int index)
+    {
+        var stored = _relief[(index * MapRelief.ByteCount) + 1];
+        if (_lightShade is not null)
+        {
+            return _lightShade[index] != 0 ? _lightSun![index] : stored;
+        }
+
+        return _contrast < 1f ? ContrastSun(stored, _contrast) : stored;
+    }
+
+    internal static byte ContrastShade(byte encoded, float contrast) =>
+        TerrainHeightShading.Encode(1f + ((TerrainHeightShading.Decode(encoded) - 1f) * contrast));
+
+    internal static byte ContrastSun(byte sun, float contrast) =>
+        (byte)Math.Clamp((int)MathF.Round(255f - ((255 - sun) * contrast)), 0, 255);
+
+    private bool IsLit => _lightShade is not null || _contrast < 1f;
+
     public int TileX { get; }
 
     public int TileZ { get; }
@@ -825,14 +909,25 @@ public sealed class MapTileSnapshot
             throw new ArgumentOutOfRangeException(nameof(z));
         }
 
-        return MapTile.TryGetTerrainPixelCore(
+        var index = (z * MapTile.Size) + x;
+        if (!MapTile.TryGetTerrainPixelCore(
             _explored,
             _colors,
             _heightShades,
             _seasons,
             _relief,
-            (z * MapTile.Size) + x,
-            out pixel);
+            index,
+            out pixel))
+        {
+            return false;
+        }
+
+        if (IsLit)
+        {
+            pixel = pixel with { HeightShade = ShadeAt(index), Relief = pixel.Relief with { Sun = SunAt(index) } };
+        }
+
+        return true;
     }
 
     public bool TryGetExploredRegion(int x, int z, int width, int height, out Rgba32 color)
@@ -934,6 +1029,29 @@ public sealed class MapTileSnapshot
 
     private RegionSums CreateRegionSums()
     {
+        if (_base is not null)
+        {
+            var stored = _base._regionSums.Value;
+            var shade = new int[stored.HeightShade.Length];
+            var sun = stored.HasRelief ? new int[stored.HeightShade.Length] : null;
+            for (var z = 0; z < MapTile.Size; z++)
+            {
+                for (var x = 0; x < MapTile.Size; x++)
+                {
+                    var index = (z * MapTile.Size) + x;
+                    var explored = MapTile.TryGetPixelCore(_explored, _colors, index, out _);
+                    SetIntegralValue(shade, x, z, explored ? ShadeAt(index) : 0);
+                    if (sun is not null)
+                    {
+                        var known = explored && _relief[index * MapRelief.ByteCount] != 0;
+                        SetIntegralValue(sun, x, z, known ? SunAt(index) : 0);
+                    }
+                }
+            }
+
+            return stored.WithLight(shade, sun);
+        }
+
         var sums = new RegionSums();
         for (var z = 0; z < MapTile.Size; z++)
         {
@@ -949,7 +1067,7 @@ public sealed class MapTileSnapshot
                 SetIntegralValue(sums.Green, x, z, explored ? color.G : 0);
                 SetIntegralValue(sums.Blue, x, z, explored ? color.B : 0);
                 SetIntegralValue(sums.Alpha, x, z, explored ? color.A : 0);
-                var heightShade = explored ? _heightShades[(z * MapTile.Size) + x] : (byte)0;
+                var heightShade = explored ? ShadeAt((z * MapTile.Size) + x) : (byte)0;
                 SetIntegralValue(sums.HeightShade, x, z, heightShade);
                 SetIntegralValue(sums.HeightShadeCount, x, z, heightShade == 0 ? 0 : 1);
             }
@@ -967,7 +1085,7 @@ public sealed class MapTileSnapshot
                     var known = _relief[offset] != 0 && MapTile.TryGetPixelCore(_explored, _colors, index, out _);
                     SetIntegralValue(sums.ReliefCount!, x, z, known ? 1 : 0);
                     SetIntegralValue(sums.ReliefHeight!, x, z, known ? _relief[offset] : 0);
-                    SetIntegralValue(sums.ReliefSun!, x, z, known ? _relief[offset + 1] : 0);
+                    SetIntegralValue(sums.ReliefSun!, x, z, known ? SunAt(index) : 0);
                     SetIntegralValue(sums.ReliefSky!, x, z, known ? _relief[offset + 2] : 0);
                     SetIntegralValue(sums.ReliefWater!, x, z, known ? _relief[offset + 3] : 0);
                     SetIntegralValue(sums.ReliefGlow!, x, z, known ? _relief[offset + 4] : 0);
@@ -1100,7 +1218,7 @@ public sealed class MapTileSnapshot
         public int[] Green { get; } = new int[ElementCount];
         public int[] Blue { get; } = new int[ElementCount];
         public int[] Alpha { get; } = new int[ElementCount];
-        public int[] HeightShade { get; } = new int[ElementCount];
+        public int[] HeightShade { get; private set; } = new int[ElementCount];
         public int[] HeightShadeCount { get; } = new int[ElementCount];
         // Season integrals exist only for tiles that carry season data (recorded since seasons
         // were tracked); Land/Water hold count | frozenCount << 16, limits are offset to >= 0.
@@ -1115,6 +1233,19 @@ public sealed class MapTileSnapshot
         public int[]? ReliefCount { get; private set; }
         public int[]? ReliefHeight { get; private set; }
         public int[]? ReliefSun { get; private set; }
+
+        /// <summary>These sums with the slope shade and share of sun of a lit snapshot; the rest shared.</summary>
+        public RegionSums WithLight(int[] heightShade, int[]? reliefSun)
+        {
+            var lit = (RegionSums)MemberwiseClone();
+            lit.HeightShade = heightShade;
+            if (lit.HasRelief)
+            {
+                lit.ReliefSun = reliefSun;
+            }
+
+            return lit;
+        }
         public int[]? ReliefSky { get; private set; }
         public int[]? ReliefWater { get; private set; }
         public int[]? ReliefGlow { get; private set; }

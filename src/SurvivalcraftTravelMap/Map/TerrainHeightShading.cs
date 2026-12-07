@@ -25,7 +25,41 @@ public static class TerrainHeightShading
             0f,
             ((-gradientX - gradientZ + 2f) * 0.5773503f) / normalLength);
         var brightness = 0.52f + (light * 0.83f);
+        return Encode(Math.Clamp(PitsAndPeaks(brightness, westHeight, northHeight, eastHeight, southHeight, centerHeight), 0.25f, 1.5f));
+    }
 
+    /// <summary>
+    /// The slope shade for a light toward (<paramref name="lightX"/>, <paramref name="lightY"/>,
+    /// <paramref name="lightZ"/>) (unit length, Y up): flat ground 1 whatever the light's height,
+    /// as <see cref="Calculate(int,int,int,int,int)"/> gives for its fixed light; slopes facing the
+    /// light brighter and slopes facing away darker, more so the lower the light stands.
+    /// </summary>
+    public static byte Calculate(
+        int westHeight,
+        int northHeight,
+        int eastHeight,
+        int southHeight,
+        int centerHeight,
+        float lightX,
+        float lightY,
+        float lightZ)
+    {
+        var gradientX = (eastHeight - westHeight) * 0.5f;
+        var gradientZ = (southHeight - northHeight) * 0.5f;
+        var normalLength = MathF.Sqrt((gradientX * gradientX) + (gradientZ * gradientZ) + 4f);
+        var light = MathF.Max(0f, ((-gradientX * lightX) + (2f * lightY) - (gradientZ * lightZ)) / normalLength);
+        var brightness = 0.52f + (0.48f * light / MathF.Max(lightY, 0.3f));
+        return Encode(Math.Clamp(PitsAndPeaks(brightness, westHeight, northHeight, eastHeight, southHeight, centerHeight), 0.25f, 1.5f));
+    }
+
+    private static float PitsAndPeaks(
+        float brightness,
+        int westHeight,
+        int northHeight,
+        int eastHeight,
+        int southHeight,
+        int centerHeight)
+    {
         if (westHeight > centerHeight
             && northHeight > centerHeight
             && eastHeight > centerHeight
@@ -48,7 +82,7 @@ public static class TerrainHeightShading
             brightness += MathF.Min(0.22f, prominence * 0.025f);
         }
 
-        return Encode(Math.Clamp(brightness, 0.25f, 1.5f));
+        return brightness;
     }
 
     public static byte Encode(float brightness) => checked((byte)Math.Clamp(
