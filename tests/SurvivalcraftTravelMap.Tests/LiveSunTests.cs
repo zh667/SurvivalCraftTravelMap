@@ -160,6 +160,8 @@ public sealed class LiveSunTests
 
             LiveSun.Current = MapLight.ForTime(Midday, Midday, MidSummer, MidSummer);
             var before = versions.GetTileMutationVersion(0, 0);
+            Assert.Equal(0, layer.PendingCount);
+            ReadSun(source, 32, 24);
             Assert.Equal(1, layer.PendingCount);
             Assert.Equal(before, versions.GetTileMutationVersion(0, 0));
 
@@ -185,6 +187,49 @@ public sealed class LiveSunTests
     }
 
     [Fact]
+    public void Tiles_only_seen_from_far_out_are_never_worked_out()
+    {
+        var previous = LiveSun.Current;
+        try
+        {
+            var tile = Tile((x, z) => x == 32 && z == 20 ? Ground + 20 : Ground);
+            var source = new TileStoreMapPixelSource(new SingleTile(tile), liveLight: true, liveLightInBackground: false);
+            var versions = (IExploredMapTileVersionSource)source;
+            var layer = source.LiveLight!;
+            LiveSun.Current = MapLight.ForTime(Midday, Midday, MidSummer, MidSummer);
+
+            // A far zoom polls every tile of its texture and reads them a whole tile a texel.
+            for (var x = -40; x < 40; x++)
+            {
+                for (var z = -40; z < 40; z++)
+                {
+                    versions.GetTileMutationVersion(x, z);
+                }
+            }
+
+            using (var session = source.BeginReadSession())
+            {
+                Assert.True(((IExploredMapAggregateReadSession)session).TryGetExploredTerrainRegion(0, 0, 64, 64, out _));
+            }
+
+            Assert.Equal(0, layer.PendingCount);
+            var version = versions.GetTileMutationVersion(0, 0);
+            Assert.Equal(version, versions.GetTileMutationVersion(0, 0));
+
+            // Drawn closely, it is worked out, and polled again when the sun moves on.
+            ReadSun(source, 32, 24);
+            Assert.Equal(1, layer.BakeQueued());
+            LiveSun.Current = MapLight.ForTime(0.7f, Midday, MidSummer, MidSummer);
+            versions.GetTileMutationVersion(0, 0);
+            Assert.Equal(1, layer.PendingCount);
+        }
+        finally
+        {
+            LiveSun.Current = previous;
+        }
+    }
+
+    [Fact]
     public void Region_averages_of_a_lit_tile_average_its_lit_pixels()
     {
         var previous = LiveSun.Current;
@@ -193,7 +238,7 @@ public sealed class LiveSunTests
             var tile = Tile((x, z) => x == 32 && z == 20 ? Ground + 20 : Ground);
             var source = new TileStoreMapPixelSource(new SingleTile(tile), liveLight: true, liveLightInBackground: false);
             LiveSun.Current = MapLight.ForTime(Midday, Midday, MidSummer, MidSummer);
-            ((IExploredMapTileVersionSource)source).GetTileMutationVersion(0, 0);
+            ReadSun(source, 32, 24);
             source.LiveLight!.BakeQueued();
 
             using var session = source.BeginReadSession();

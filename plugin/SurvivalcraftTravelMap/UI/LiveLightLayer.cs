@@ -36,6 +36,14 @@ internal sealed class LiveLightLayer
     private int _contrastBucket = ContrastBuckets;
     private const int ContrastBuckets = 20;
 
+    /// <summary>
+    /// How long a tile counts as drawn closely after it was last read so: while it does, the
+    /// textures' version polls queue it again when the sun moves on. Tiles only ever polled or read
+    /// from far out are never worked out (a far zoom polls thousands, more than the layer keeps,
+    /// which once worked them out over and over without end).
+    /// </summary>
+    internal const double CloseReadSeconds = 60;
+
     /// <param name="snapshot">The stored tile, or null where the map has none.</param>
     /// <param name="tileVersion">The stored tile's mutation stamp.</param>
     /// <param name="background">False leaves queued tiles for <see cref="BakeQueued"/> (tests).</param>
@@ -97,9 +105,13 @@ internal sealed class LiveLightLayer
         {
             Sync();
             var entry = GetOrCreate(tileX, tileZ);
-            if (queue && Failure is null && IsStale(entry, tileX, tileZ))
+            if (queue)
             {
-                Enqueue((tileX, tileZ));
+                entry.ClosedReadAt = System.Diagnostics.Stopwatch.GetTimestamp();
+                if (Failure is null && IsStale(entry, tileX, tileZ))
+                {
+                    Enqueue((tileX, tileZ));
+                }
             }
 
             if (entry.Sun is not null)
@@ -132,7 +144,7 @@ internal sealed class LiveLightLayer
     /// <summary>
     /// The tile's version as the textures see it: a fresh stamp whenever its stored pixels, its
     /// worked-out light or (without light of its own) the sun's strength changed. Queues the tile
-    /// when its light is missing or stale.
+    /// when its light is missing or stale and it was drawn closely of late (<see cref="CloseReadSeconds"/>).
     /// </summary>
     public long GetTileVersion(int tileX, int tileZ)
     {
@@ -141,7 +153,10 @@ internal sealed class LiveLightLayer
         {
             Sync();
             var entry = GetOrCreate(tileX, tileZ);
-            if (Failure is null && IsStale(entry, tileX, tileZ))
+            if (Failure is null
+                && entry.ClosedReadAt != 0
+                && System.Diagnostics.Stopwatch.GetElapsedTime(entry.ClosedReadAt).TotalSeconds < CloseReadSeconds
+                && IsStale(entry, tileX, tileZ))
             {
                 Enqueue((tileX, tileZ));
             }
@@ -405,6 +420,7 @@ internal sealed class LiveLightLayer
         public MapTileSnapshot? Lit;
         public int LitBucket;
         public long Reported;
+        public long ClosedReadAt;
         public long ObservedStored;
         public long ObservedLayer;
         public int ObservedContrast;
