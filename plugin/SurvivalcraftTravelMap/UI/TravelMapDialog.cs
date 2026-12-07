@@ -38,6 +38,9 @@ public static class TravelMapDialogCancelPolicy
 
 public sealed class TravelMapDialog : Dialog
 {
+    /// <summary>The player's spawn point for the large map (see MapSurfaceWidget.SpawnPositionProvider).</summary>
+    public Func<System.Numerics.Vector3?> SpawnPositionProvider { get; set; } = static () => null;
+
     private static readonly Color Basalt = new(0x1B, 0x26, 0x28, 0xFF);
     private static readonly Color Moss = new(0x6F, 0x8A, 0x3B, 0xFF);
     private static readonly Color SurveyCyan = new(0x74, 0xC9, 0xC8, 0xFF);
@@ -186,6 +189,7 @@ public sealed class TravelMapDialog : Dialog
         _surface.TerrainTextureOptions = MiniMapTerrainTextureOptions.ForLargeMap(
             settings.LargeMapDetail);
         _surface.PreviousDeathProvider = _previousDeath;
+        _surface.SpawnPositionProvider = () => SpawnPositionProvider();
         _mapHost.Children.Add(_surface);
 
         _mapInformationHost = new CanvasWidget
@@ -518,6 +522,7 @@ public sealed class TravelMapDialog : Dialog
         if (_surfaceModeButton.IsClicked)
         {
             _mapViewState.ShowSurface();
+            _mapViewState.MarkChosenByHand();
             HideContextMenu();
             return;
         }
@@ -525,6 +530,7 @@ public sealed class TravelMapDialog : Dialog
         if (_caveModeButton.IsClicked)
         {
             _mapViewState.ShowCave(_playerPose().Position.Y);
+            _mapViewState.MarkChosenByHand();
             HideContextMenu();
             return;
         }
@@ -1125,6 +1131,7 @@ public sealed class TravelMapDialog : Dialog
         TravelMapContextAction.TeleportToWaypoint => TravelMapText.Get("teleportToWaypoint", "传送到此坐标点"),
         TravelMapContextAction.RenameWaypoint => TravelMapText.Get("rename", "重命名"),
         TravelMapContextAction.DeleteWaypoint => TravelMapText.Get("delete", "删除"),
+        TravelMapContextAction.ColorWaypoint => TravelMapText.Get("waypointColor", "换颜色"),
         TravelMapContextAction.Cancel => TravelMapText.Get("cancel", "取消"),
         TravelMapContextAction.TeleportToLastDeath => TravelMapText.Get(
             "teleportToLastDeath",

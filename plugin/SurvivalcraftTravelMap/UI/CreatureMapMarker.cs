@@ -56,6 +56,17 @@ public static class CreatureMapMarkerStyle
 
     public static Rgba32 ColorFor(CreatureMapMarkerKind kind) => ColorFor(kind.Attitude);
 
+    /// <summary>Blocks above or below the player past which a marker gets an up or down arrow.</summary>
+    public const float HeightArrowRise = 4f;
+
+    /// <summary>Whether the settings show creatures of this attitude: hostile (red), neutral (yellow), passive (green, blue).</summary>
+    public static bool IsShown(CreatureMarkerAttitude attitude, global::SurvivalcraftTravelMap.Settings.TravelMapSettings settings) => attitude switch
+    {
+        CreatureMarkerAttitude.Chasing => settings.ShowHostileCreatures,
+        CreatureMarkerAttitude.Provokable => settings.ShowNeutralCreatures,
+        _ => settings.ShowPassiveCreatures,
+    };
+
     /// <summary>
     /// Marker size relative to the creature-marker size setting: red threats stand out whatever
     /// they are, while birds and fish (which come in flocks and shoals) stay small enough not to

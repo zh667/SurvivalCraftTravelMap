@@ -81,7 +81,7 @@ public static class TravelMapRuntimePolicy
     }
 }
 
-public sealed class TravelMapComponent : Component, IUpdateable
+public sealed class TravelMapComponent : Component, IUpdateable, IDrawable
 {
     private const int MaximumChunkAttemptsPerFrame = 16;
     private const double MaximumRecordMillisecondsPerFrame = 4;
@@ -261,6 +261,7 @@ public sealed class TravelMapComponent : Component, IUpdateable
         {
             // Static because the pictures that use it are shared; setting the same value is free.
             MapTopPatterns.Strength = _settings.UseTextureGrain ? 1f : 0f;
+            UpdateMapExtras();
         }
 
         var hudState = TravelMapHudPolicy.Evaluate(GetHudSignals());
@@ -623,6 +624,7 @@ public sealed class TravelMapComponent : Component, IUpdateable
             OpenLargeMapAtLastDeath);
         _miniMap.GameTimeProvider = GetGameTime;
         _miniMap.FlatOnly = () => _mapViewState?.Mode == MapViewMode.Cave;
+        _miniMap.SpawnPositionProvider = GetSpawnPosition;
         _miniMap.PreviousDeathProvider = GetPreviousDeathMarker;
         Player.GuiWidget.Children.Add(_miniMap);
         _openMapButton = new BevelledButtonWidget
@@ -654,6 +656,7 @@ public sealed class TravelMapComponent : Component, IUpdateable
             _mapViewState,
             GetPreviousDeathMarker,
             ReleaseGameTouchCaptures);
+        _largeMapDialog.SpawnPositionProvider = GetSpawnPosition;
         if (state.WaypointLoadOutcome == WaypointLoadOutcome.CorruptIsolated)
         {
             ShowMessage(
@@ -746,7 +749,7 @@ public sealed class TravelMapComponent : Component, IUpdateable
         var guiSize = Player.GuiWidget.ActualSize;
         var positions = TravelMapOverlayLayout.PlaceHud(
             new Vector2(guiSize.X, guiSize.Y),
-            _settings.MiniMapSize,
+            _miniMap?.EffectiveSize ?? _settings.MiniMapSize,
             _settings.MiniMapAnchorX,
             _settings.MiniMapAnchorY);
         if (_miniMapPlacementSession is not null)
@@ -1644,6 +1647,29 @@ public sealed class TravelMapComponent : Component, IUpdateable
                         }));
                 return TravelMapActionStatus.Completed;
             }
+            case TravelMapContextAction.ColorWaypoint:
+            {
+                var waypoint = FindWaypoint(menu.WaypointId);
+                if (waypoint is null)
+                {
+                    return TravelMapActionStatus.Failed;
+                }
+
+                var next = (waypoint.Color + 1) % global::SurvivalcraftTravelMap.Settings.TravelMapMarkerColors.Count;
+                if (!_waypointRepository.SetColor(waypoint.Id, next))
+                {
+                    return TravelMapActionStatus.Failed;
+                }
+
+                await SaveWaypointsAsync(cancellationToken).ConfigureAwait(false);
+                ShowMessage(
+                    string.Format(
+                        System.Globalization.CultureInfo.CurrentCulture,
+                        TravelMapText.Get("waypointColorChanged", "坐标点颜色：{0}"),
+                        TravelMapText.MarkerColor(next)),
+                    TravelMapNoticeKind.Success);
+                return TravelMapActionStatus.Completed;
+            }
             case TravelMapContextAction.DeleteWaypoint:
                 if (!menu.WaypointId.HasValue || !_waypointRepository.Remove(menu.WaypointId.Value))
                 {
@@ -1879,6 +1905,125 @@ public sealed class TravelMapComponent : Component, IUpdateable
                 : null;
     }
 
+    // ---- Saved points in the world (IDrawable: the game draws every drawable component of an entity).
+    private static readonly int[] WorldDrawOrders = [1102];
+    private readonly WorldWaypointRenderer _worldWaypoints = new();
+    private bool _worldWaypointsBroken;
+
+    public int[] DrawOrders => WorldDrawOrders;
+
+    public void Draw(Camera camera, int drawOrder)
+    {
+        if (_worldWaypointsBroken
+            || _settings is null
+            || Player?.ComponentBody is null
+            || !ReferenceEquals(camera.GameWidget?.PlayerData, Player.PlayerData))
+        {
+            return;
+        }
+
+        try
+        {
+            var position = Player.ComponentBody.Position;
+            _worldWaypoints.Draw(camera, _waypoints, _settings, new System.Numerics.Vector3(position.X, position.Y, position.Z));
+        }
+        catch (Exception exception)
+        {
+            // Never take the game's drawing down with it: switch the feature off for this session.
+            _worldWaypointsBroken = true;
+            Engine.Log.Warning($"[TravelMap] Saved points in the world turned off: {exception}");
+        }
+    }
+
+    // ---- Map extras (2.9.1 settings batch): spawn point, automatic cave view, enlarged mini map.
+    private readonly AutoCaveDetector _autoCave = new();
+    private bool _miniMapEnlargeToggled;
+
+    private System.Numerics.Vector3? GetSpawnPosition()
+    {
+        var spawn = Player?.PlayerData?.SpawnPosition;
+        return spawn is { } s && s != Engine.Vector3.Zero && float.IsFinite(s.X) && float.IsFinite(s.Z)
+            ? new System.Numerics.Vector3(s.X, s.Y, s.Z)
+            : null;
+    }
+
+    private void UpdateMapExtras()
+    {
+        if (_settings is null || Player?.ComponentBody is null)
+        {
+            return;
+        }
+
+        if (_settings.AutoCaveView && _mapViewState is not null && Terrain is not null)
+        {
+            var body = Player.ComponentBody;
+            var x = (int)MathF.Floor(body.Position.X);
+            var z = (int)MathF.Floor(body.Position.Z);
+            var eyeY = (int)MathF.Floor(body.Position.Y + (body.BoxSize.Y * 0.9f));
+            var terrain = Terrain.Terrain;
+            var underground = _autoCave.Update(
+                Engine.Time.FrameStartTime,
+                eyeY,
+                eyeY + AutoCaveDetector.MaximumScan,
+                y => IsSolidOverhead(terrain, x, y, z));
+            if (underground is { } isUnderground)
+            {
+                _mapViewState.ApplyAutomatic(isUnderground, body.Position.Y);
+            }
+        }
+
+        if (_miniMap is not null)
+        {
+            var allowed = GetMapInputFocus().AllowsMapHotkey;
+            var input = Player.GameWidget.Input;
+            bool enlarged;
+            if (_settings.MiniMapEnlargeToggle)
+            {
+                if (allowed && input.IsKeyDownOnce(Engine.Input.Key.N))
+                {
+                    _miniMapEnlargeToggled = !_miniMapEnlargeToggled;
+                }
+
+                enlarged = _miniMapEnlargeToggled;
+            }
+            else
+            {
+                enlarged = allowed && input.IsKeyDown(Engine.Input.Key.N);
+            }
+
+            enlarged |= _miniMap.TouchEnlarged;
+            if (enlarged != _miniMap.IsEnlarged)
+            {
+                _miniMap.IsEnlarged = enlarged;
+                UpdateHudPositions();
+            }
+        }
+    }
+
+    /// <summary>Rock or anything else solid overhead; leaves and liquids are not a cave's roof.</summary>
+    private static bool IsSolidOverhead(global::Game.Terrain terrain, int x, int y, int z)
+    {
+        if (!terrain.IsCellValid(x, y, z))
+        {
+            return false;
+        }
+
+        var value = terrain.GetCellValue(x, y, z);
+        var content = global::Game.Terrain.ExtractContents(value);
+        if (content == 0 || (uint)content >= (uint)BlocksManager.Blocks.Length)
+        {
+            return false;
+        }
+
+        var block = BlocksManager.Blocks[content];
+        return block.IsCollidable_(value) && block is not (LeavesBlock);
+    }
+
+    // The mini map and the large map both ask each frame: the list is built once per frame, and
+    // only of creatures within the marker range (which both maps then also check against the view).
+    private int _creatureMarkersFrame = -1;
+    private IReadOnlyList<CreatureMapMarker> _creatureMarkers = [];
+
     private IReadOnlyList<CreatureMapMarker> GetCreatureMarkers()
     {
         if (CreatureSpawn is null)
@@ -1886,7 +2031,18 @@ public sealed class TravelMapComponent : Component, IUpdateable
             return [];
         }
 
+        var frame = Engine.Time.FrameIndex;
+        if (frame == _creatureMarkersFrame)
+        {
+            return _creatureMarkers;
+        }
+
+        _creatureMarkersFrame = frame;
+        var range = _settings?.CreatureMarkerRange ?? 64;
+        var rangeSquared = (float)range * range;
+        var origin = Player?.ComponentBody?.Position ?? default;
         var markers = new List<CreatureMapMarker>();
+        _creatureMarkers = markers;
         foreach (var creature in CreatureSpawn.Creatures)
         {
             if (ReferenceEquals(creature, Player)
@@ -1897,6 +2053,13 @@ public sealed class TravelMapComponent : Component, IUpdateable
             }
 
             var position = creature.ComponentBody.Position;
+            var dx = position.X - origin.X;
+            var dz = position.Z - origin.Z;
+            if ((dx * dx) + (dz * dz) > rangeSquared)
+            {
+                continue;
+            }
+
             if (_mapViewState is { Mode: MapViewMode.Cave } caveView
                 && MathF.Abs(position.Y - caveView.CaveY) > CaveLayer.MarkerVerticalRange)
             {

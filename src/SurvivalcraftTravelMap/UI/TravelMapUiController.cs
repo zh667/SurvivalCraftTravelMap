@@ -61,6 +61,9 @@ public enum TravelMapContextAction
     RenameWaypoint,
     DeleteWaypoint,
     Cancel,
+
+    /// <summary>Gives the saved point the next of TravelMapMarkerColors.</summary>
+    ColorWaypoint,
 }
 
 public sealed record TravelMapContextMenu(
@@ -92,6 +95,7 @@ public sealed class TravelMapUiController
     [
         TravelMapContextAction.TeleportToWaypoint,
         TravelMapContextAction.RenameWaypoint,
+        TravelMapContextAction.ColorWaypoint,
         TravelMapContextAction.DeleteWaypoint,
         TravelMapContextAction.Cancel,
     ];

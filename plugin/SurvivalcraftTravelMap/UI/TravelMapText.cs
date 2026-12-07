@@ -58,4 +58,19 @@ internal static class TravelMapText
         HeightShadingStyle.HighContrast => Get("heightShadingHighContrast", "高对比"),
         _ => string.Empty,
     };
+
+    private static readonly string[] MarkerColorNames = ["默认", "红", "橙", "黄", "绿", "青", "蓝", "紫", "白"];
+
+    /// <summary>A marker colour's name (see TravelMapMarkerColors).</summary>
+    public static string MarkerColor(int index) => Get(
+        "markerColor" + global::SurvivalcraftTravelMap.Settings.TravelMapMarkerColors.KeyOf(index),
+        index >= 0 && index < MarkerColorNames.Length ? MarkerColorNames[index] : MarkerColorNames[0]);
+
+    /// <summary>Where saved points' names show on the maps: 0 where they fit, 1 always, 2 never.</summary>
+    public static string WaypointLabelMode(int mode) => mode switch
+    {
+        1 => Get("waypointLabelAlways", "总是"),
+        2 => Get("waypointLabelNever", "不显示"),
+        _ => Get("waypointLabelAuto", "自动"),
+    };
 }

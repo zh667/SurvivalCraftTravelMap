@@ -394,7 +394,7 @@ public sealed class PackageStructureTests
         AssertCodeContains(positioning, "var guiSize = Player.GuiWidget.ActualSize;");
         AssertCodeContains(
             positioning,
-            "var positions = TravelMapOverlayLayout.PlaceHud(new Vector2(guiSize.X, guiSize.Y), _settings.MiniMapSize, _settings.MiniMapAnchorX, _settings.MiniMapAnchorY);");
+            "var positions = TravelMapOverlayLayout.PlaceHud(new Vector2(guiSize.X, guiSize.Y), _miniMap?.EffectiveSize ?? _settings.MiniMapSize, _settings.MiniMapAnchorX, _settings.MiniMapAnchorY);");
         Assert.Equal(1, CountOccurrences(positioning, "TravelMapOverlayLayout.PlaceHud("));
         AssertCodeContains(positioning, "positions.MiniMap");
         AssertCodeContains(positioning, "positions.TeleportButton");

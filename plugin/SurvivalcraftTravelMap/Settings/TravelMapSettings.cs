@@ -116,6 +116,66 @@ public sealed class TravelMapSettings
 
     public float NightMinimumBrightness { get; set; } = 0.4f;
 
+    /// <summary>How opaque the mini map's ground is (markers, arrow and text stay solid).</summary>
+    public float MiniMapOpacity { get; set; } = 1f;
+
+    /// <summary>Creatures further than this many blocks across are not marked.</summary>
+    public int CreatureMarkerRange { get; set; } = 64;
+
+    /// <summary>Red markers: creatures chasing the player.</summary>
+    public bool ShowHostileCreatures { get; set; } = true;
+
+    /// <summary>Yellow markers: creatures that may chase the player.</summary>
+    public bool ShowNeutralCreatures { get; set; } = true;
+
+    /// <summary>Green and blue markers: creatures that leave the player alone, and companions.</summary>
+    public bool ShowPassiveCreatures { get; set; } = true;
+
+    /// <summary>Creature markers on the mini map (with ShowCreatureMarkers).</summary>
+    public bool ShowCreaturesOnMiniMap { get; set; } = true;
+
+    /// <summary>Creature markers on the large map (with ShowCreatureMarkers).</summary>
+    public bool ShowCreaturesOnLargeMap { get; set; } = true;
+
+    /// <summary>A small arrow beside a creature well above or below the player.</summary>
+    public bool ShowCreatureHeightArrows { get; set; } = true;
+
+    /// <summary>The player's arrow colour, an index into TravelMapMarkerColors (0: the arrow's own).</summary>
+    public int PlayerArrowColor { get; set; }
+
+    /// <summary>The player's arrow size relative to its own.</summary>
+    public float PlayerArrowScale { get; set; } = 1f;
+
+    /// <summary>Lines along chunk borders (every 16 blocks).</summary>
+    public bool ShowChunkGrid { get; set; }
+
+    /// <summary>Size of the coordinates and game time on the maps.</summary>
+    public float MapTextScale { get; set; } = 1f;
+
+    /// <summary>Saved points drawn in the world: a marker, the name and the distance.</summary>
+    public bool ShowWaypointsInWorld { get; set; } = true;
+
+    /// <summary>A beam of light standing on each saved point in the world.</summary>
+    public bool ShowWaypointBeams { get; set; }
+
+    /// <summary>Saved points further than this many blocks leave the world view; 0 shows them at any distance.</summary>
+    public int WaypointWorldDistance { get; set; }
+
+    /// <summary>Names of saved points on the maps: 0 where they fit, 1 always, 2 never.</summary>
+    public int WaypointLabelMode { get; set; }
+
+    /// <summary>The player's spawn point (moved by sleeping in a bed) on the maps.</summary>
+    public bool ShowSpawnMarker { get; set; } = true;
+
+    /// <summary>Switch the maps to the cave view underground and back to the surface outside.</summary>
+    public bool AutoCaveView { get; set; } = true;
+
+    /// <summary>The mini map's size while enlarged (hold N, or long-press it on a phone).</summary>
+    public float MiniMapEnlargeScale { get; set; } = 2f;
+
+    /// <summary>N switches the enlarged mini map on and off instead of being held.</summary>
+    public bool MiniMapEnlargeToggle { get; set; }
+
     public static TravelMapSettings CreateDefaults()
     {
         var settings = new TravelMapSettings();
@@ -151,6 +211,26 @@ public sealed class TravelMapSettings
         LargeMapDetail = defaults.LargeMapDetail;
         LargeMapHotkey = defaults.LargeMapHotkey;
         NightMinimumBrightness = defaults.NightMinimumBrightness;
+        MiniMapOpacity = defaults.MiniMapOpacity;
+        CreatureMarkerRange = defaults.CreatureMarkerRange;
+        ShowHostileCreatures = defaults.ShowHostileCreatures;
+        ShowNeutralCreatures = defaults.ShowNeutralCreatures;
+        ShowPassiveCreatures = defaults.ShowPassiveCreatures;
+        ShowCreaturesOnMiniMap = defaults.ShowCreaturesOnMiniMap;
+        ShowCreaturesOnLargeMap = defaults.ShowCreaturesOnLargeMap;
+        ShowCreatureHeightArrows = defaults.ShowCreatureHeightArrows;
+        PlayerArrowColor = defaults.PlayerArrowColor;
+        PlayerArrowScale = defaults.PlayerArrowScale;
+        ShowChunkGrid = defaults.ShowChunkGrid;
+        MapTextScale = defaults.MapTextScale;
+        ShowWaypointsInWorld = defaults.ShowWaypointsInWorld;
+        ShowWaypointBeams = defaults.ShowWaypointBeams;
+        WaypointWorldDistance = defaults.WaypointWorldDistance;
+        WaypointLabelMode = defaults.WaypointLabelMode;
+        ShowSpawnMarker = defaults.ShowSpawnMarker;
+        AutoCaveView = defaults.AutoCaveView;
+        MiniMapEnlargeScale = defaults.MiniMapEnlargeScale;
+        MiniMapEnlargeToggle = defaults.MiniMapEnlargeToggle;
     }
 
     public void Normalize()
@@ -161,6 +241,14 @@ public sealed class TravelMapSettings
         NightMinimumBrightness = ClampOrDefault(NightMinimumBrightness, 0.4f, 1f, 0.4f);
         CreatureMarkerSize = ClampOrDefault(CreatureMarkerSize, 3f, 16f, 5f);
         CompassFontScale = ClampOrDefault(CompassFontScale, 0.5f, 2f, 1f);
+        MiniMapOpacity = ClampOrDefault(MiniMapOpacity, 0.2f, 1f, 1f);
+        CreatureMarkerRange = Math.Clamp(CreatureMarkerRange, 16, 256);
+        PlayerArrowColor = PlayerArrowColor >= 0 && PlayerArrowColor < TravelMapMarkerColors.Count ? PlayerArrowColor : 0;
+        PlayerArrowScale = ClampOrDefault(PlayerArrowScale, 0.6f, 1.6f, 1f);
+        MapTextScale = ClampOrDefault(MapTextScale, 0.6f, 2f, 1f);
+        WaypointWorldDistance = WaypointWorldDistance <= 0 ? 0 : Math.Clamp(WaypointWorldDistance, 50, 10_000);
+        WaypointLabelMode = Math.Clamp(WaypointLabelMode, 0, 2);
+        MiniMapEnlargeScale = ClampOrDefault(MiniMapEnlargeScale, 1.5f, 3f, 2f);
         NormalizeMiniMapAnchor();
         if (!Enum.IsDefined(MiniMapOrientation))
         {

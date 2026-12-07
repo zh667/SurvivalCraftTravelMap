@@ -203,6 +203,105 @@ public sealed class TravelMapSettingsWidget : CanvasWidget
             TravelMapText.Get("compassFontScale", "罗盘文字大小"),
             _compassFontScale));
 
+        // ---- 2.9.1 settings batch (modelled on Diorama's settings, 2026-12-07)
+        settingsStack.Children.Add(CreateSectionLabel(TravelMapText.Get("sectionMiniMap", "小地图")));
+        settingsStack.Children.Add(CreateBoundSliderRow(
+            TravelMapText.Get("miniMapOpacity", "不透明度 %"),
+            20f, 100f, 10f, "0",
+            () => settings.MiniMapOpacity * 100f,
+            value => settings.MiniMapOpacity = value / 100f));
+        settingsStack.Children.Add(CreateBoundSliderRow(
+            TravelMapText.Get("mapTextScale", "坐标和时间文字大小"),
+            0.6f, 2f, 0.1f, "0.0",
+            () => settings.MapTextScale,
+            value => settings.MapTextScale = value));
+        settingsStack.Children.Add(CreateBoundSliderRow(
+            TravelMapText.Get("miniMapEnlargeScale", "放大倍数（按住 N / 长按小地图）"),
+            1.5f, 3f, 0.25f, "0.00",
+            () => settings.MiniMapEnlargeScale,
+            value => settings.MiniMapEnlargeScale = value));
+        settingsStack.Children.Add(CreateToggle(
+            TravelMapText.Get("miniMapEnlargeToggle", "N 键切换放大（不用按住）"),
+            () => settings.MiniMapEnlargeToggle,
+            value => settings.MiniMapEnlargeToggle = value));
+
+        settingsStack.Children.Add(CreateSectionLabel(TravelMapText.Get("sectionMapExtras", "地图")));
+        settingsStack.Children.Add(CreateToggle(
+            TravelMapText.Get("autoCaveView", "进洞自动切换到洞穴视图"),
+            () => settings.AutoCaveView,
+            value => settings.AutoCaveView = value));
+        settingsStack.Children.Add(CreateToggle(
+            TravelMapText.Get("showSpawnMarker", "显示重生点（睡过的床）"),
+            () => settings.ShowSpawnMarker,
+            value => settings.ShowSpawnMarker = value));
+        settingsStack.Children.Add(CreateToggle(
+            TravelMapText.Get("showChunkGrid", "显示区块网格线"),
+            () => settings.ShowChunkGrid,
+            value => settings.ShowChunkGrid = value));
+        settingsStack.Children.Add(CreateCycleButton(
+            TravelMapText.Get("playerArrowColor", "箭头颜色"),
+            global::SurvivalcraftTravelMap.Settings.TravelMapMarkerColors.Count,
+            () => settings.PlayerArrowColor,
+            value => settings.PlayerArrowColor = value,
+            TravelMapText.MarkerColor));
+        settingsStack.Children.Add(CreateBoundSliderRow(
+            TravelMapText.Get("playerArrowScale", "箭头大小"),
+            0.6f, 1.6f, 0.1f, "0.0",
+            () => settings.PlayerArrowScale,
+            value => settings.PlayerArrowScale = value));
+
+        settingsStack.Children.Add(CreateSectionLabel(TravelMapText.Get("sectionCreatures", "生物标记")));
+        settingsStack.Children.Add(CreateBoundSliderRow(
+            TravelMapText.Get("creatureMarkerRange", "范围（格）"),
+            16f, 256f, 16f, "0",
+            () => settings.CreatureMarkerRange,
+            value => settings.CreatureMarkerRange = (int)MathF.Round(value)));
+        settingsStack.Children.Add(CreateToggle(
+            TravelMapText.Get("showHostileCreatures", "敌对（红）"),
+            () => settings.ShowHostileCreatures,
+            value => settings.ShowHostileCreatures = value));
+        settingsStack.Children.Add(CreateToggle(
+            TravelMapText.Get("showNeutralCreatures", "中立（黄）"),
+            () => settings.ShowNeutralCreatures,
+            value => settings.ShowNeutralCreatures = value));
+        settingsStack.Children.Add(CreateToggle(
+            TravelMapText.Get("showPassiveCreatures", "友好（绿、蓝）"),
+            () => settings.ShowPassiveCreatures,
+            value => settings.ShowPassiveCreatures = value));
+        settingsStack.Children.Add(CreateToggle(
+            TravelMapText.Get("showCreaturesOnMiniMap", "小地图上显示"),
+            () => settings.ShowCreaturesOnMiniMap,
+            value => settings.ShowCreaturesOnMiniMap = value));
+        settingsStack.Children.Add(CreateToggle(
+            TravelMapText.Get("showCreaturesOnLargeMap", "大地图上显示"),
+            () => settings.ShowCreaturesOnLargeMap,
+            value => settings.ShowCreaturesOnLargeMap = value));
+        settingsStack.Children.Add(CreateToggle(
+            TravelMapText.Get("showCreatureHeightArrows", "比你高或低的生物加箭头"),
+            () => settings.ShowCreatureHeightArrows,
+            value => settings.ShowCreatureHeightArrows = value));
+
+        settingsStack.Children.Add(CreateSectionLabel(TravelMapText.Get("sectionWaypoints", "坐标点")));
+        settingsStack.Children.Add(CreateToggle(
+            TravelMapText.Get("showWaypointsInWorld", "在游戏世界里显示坐标点"),
+            () => settings.ShowWaypointsInWorld,
+            value => settings.ShowWaypointsInWorld = value));
+        settingsStack.Children.Add(CreateToggle(
+            TravelMapText.Get("showWaypointBeams", "坐标点光柱"),
+            () => settings.ShowWaypointBeams,
+            value => settings.ShowWaypointBeams = value));
+        settingsStack.Children.Add(CreateBoundSliderRow(
+            TravelMapText.Get("waypointWorldDistance", "世界里显示距离（0=不限）"),
+            0f, 2000f, 50f, "0",
+            () => settings.WaypointWorldDistance,
+            value => settings.WaypointWorldDistance = (int)MathF.Round(value)));
+        settingsStack.Children.Add(CreateCycleButton(
+            TravelMapText.Get("waypointLabelMode", "坐标点名字"),
+            3,
+            () => settings.WaypointLabelMode,
+            value => settings.WaypointLabelMode = value,
+            TravelMapText.WaypointLabelMode));
+
         var sizeLabel = new LabelWidget
         {
             Text = TravelMapText.Get("miniMapSize", "小地图尺寸"),
@@ -356,6 +455,8 @@ public sealed class TravelMapSettingsWidget : CanvasWidget
             }
         }
 
+        UpdateBoundControls();
+
         foreach (var button in _sizeButtons)
         {
             if (button.IsClicked && button.Tag is int size)
@@ -495,10 +596,81 @@ public sealed class TravelMapSettingsWidget : CanvasWidget
             RefreshShapeButtons();
             RefreshHeightShadingButtons();
             RefreshLargeMapDetailButtons();
+            RefreshBoundControls();
         }
         finally
         {
             _refreshingControls = false;
+        }
+    }
+
+    // ---- Bound sliders and cycle buttons (2.9.1 settings batch): read and written through delegates,
+    // saved when a slide ends or a button is pressed, refreshed with the rest.
+    private readonly List<(SliderWidget Slider, Func<float> Read, Action<float> Assign, string Format)> _sliderBindings = [];
+    private readonly List<(BevelledButtonWidget Button, string Label, int Count, Func<int> Read, Action<int> Assign, Func<int, string> Name)> _cycleBindings = [];
+
+    private CanvasWidget CreateBoundSliderRow(string label, float minimum, float maximum, float step, string format, Func<float> read, Action<float> assign)
+    {
+        var slider = CreateSlider(minimum, maximum, read(), granularity: step);
+        slider.Text = read().ToString(format, System.Globalization.CultureInfo.InvariantCulture);
+        _sliderBindings.Add((slider, read, assign, format));
+        return CreateSliderRow(label, slider);
+    }
+
+    private BevelledButtonWidget CreateCycleButton(string label, int count, Func<int> read, Action<int> assign, Func<int, string> name)
+    {
+        var button = new BevelledButtonWidget
+        {
+            Text = $"{label}: {name(read())}",
+            Size = new Vector2(360f, 38f),
+            Color = SnowText,
+            CenterColor = Basalt,
+        };
+        _cycleBindings.Add((button, label, count, read, assign, name));
+        return button;
+    }
+
+    private void UpdateBoundControls()
+    {
+        var persist = false;
+        foreach (var (slider, read, assign, format) in _sliderBindings)
+        {
+            if (slider.IsSliding)
+            {
+                assign(slider.Value);
+                slider.Text = read().ToString(format, System.Globalization.CultureInfo.InvariantCulture);
+            }
+
+            persist |= slider.SlidingCompleted;
+        }
+
+        foreach (var (button, label, count, read, assign, name) in _cycleBindings)
+        {
+            if (button.IsClicked)
+            {
+                assign((read() + 1) % count);
+                button.Text = $"{label}: {name(read())}";
+                persist = true;
+            }
+        }
+
+        if (persist)
+        {
+            Persist();
+        }
+    }
+
+    private void RefreshBoundControls()
+    {
+        foreach (var (slider, read, _, format) in _sliderBindings)
+        {
+            slider.Value = read();
+            slider.Text = read().ToString(format, System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        foreach (var (button, label, _, read, _, name) in _cycleBindings)
+        {
+            button.Text = $"{label}: {name(read())}";
         }
     }
 

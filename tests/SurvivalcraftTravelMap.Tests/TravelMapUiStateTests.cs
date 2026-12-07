@@ -464,7 +464,7 @@ public sealed class TravelMapUiStateTests
         Assert.Equal(waypoint.Id, command.ContextMenu!.WaypointId);
         Assert.Equal(
             [TravelMapContextAction.TeleportToWaypoint, TravelMapContextAction.RenameWaypoint,
-                TravelMapContextAction.DeleteWaypoint, TravelMapContextAction.Cancel],
+                TravelMapContextAction.ColorWaypoint, TravelMapContextAction.DeleteWaypoint, TravelMapContextAction.Cancel],
             command.ContextMenu.Actions);
     }
 

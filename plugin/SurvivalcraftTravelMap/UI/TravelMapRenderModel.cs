@@ -9,6 +9,12 @@ namespace SurvivalcraftTravelMap.UI;
 
 public static class TravelMapPalette
 {
+    /// <summary>Chunk border lines: faint, so the ground stays readable under them.</summary>
+    public static readonly Rgba32 ChunkGrid = new(20, 20, 20, 70);
+
+    /// <summary>The spawn point's house.</summary>
+    public static readonly Rgba32 SpawnMarker = new(240, 200, 120, 255);
+
     public static Rgba32 Basalt { get; } = new(0x1B, 0x26, 0x28, 0xFF);
 
     public static Rgba32 Moss { get; } = new(0x6F, 0x8A, 0x3B, 0xFF);
