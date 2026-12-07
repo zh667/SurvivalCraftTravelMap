@@ -77,7 +77,7 @@ public sealed class TravelMapSettings
     public bool UseTextureGrain { get; set; }
 
     /// <summary>Shadows and slopes lit by the game's sun of the moment (off: the fixed north-west sun).</summary>
-    public bool ShadowsFollowSun { get; set; } = true;
+    public bool ShadowsFollowSun { get; set; }
 
     public bool AcceptTeleportInvitations { get; set; } = true;
 
@@ -171,7 +171,7 @@ public sealed class TravelMapSettings
     public bool ShowSpawnMarker { get; set; } = true;
 
     /// <summary>Switch the maps to the cave view underground and back to the surface outside.</summary>
-    public bool AutoCaveView { get; set; } = true;
+    public bool AutoCaveView { get; set; }
 
     /// <summary>The mini map's size while enlarged (hold N, or long-press it on a phone).</summary>
     public float MiniMapEnlargeScale { get; set; } = 2f;

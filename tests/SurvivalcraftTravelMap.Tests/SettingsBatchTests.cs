@@ -27,7 +27,7 @@ public sealed class SettingsBatchTests
         Assert.Equal(0, settings.WaypointWorldDistance);
         Assert.Equal(0, settings.WaypointLabelMode);
         Assert.True(settings.ShowSpawnMarker);
-        Assert.True(settings.AutoCaveView);
+        Assert.False(settings.AutoCaveView);
         Assert.Equal(2f, settings.MiniMapEnlargeScale);
         Assert.False(settings.MiniMapEnlargeToggle);
     }
@@ -49,7 +49,7 @@ public sealed class SettingsBatchTests
         settings.ShowWaypointBeams = true;
         settings.WaypointWorldDistance = 500;
         settings.WaypointLabelMode = 2;
-        settings.AutoCaveView = false;
+        settings.AutoCaveView = true;
         settings.MiniMapEnlargeScale = 2.5f;
         settings.MiniMapEnlargeToggle = true;
         await store.SaveAsync(settings, TestContext.Current.CancellationToken);
@@ -67,14 +67,14 @@ public sealed class SettingsBatchTests
         Assert.True(reloaded.ShowWaypointBeams);
         Assert.Equal(500, reloaded.WaypointWorldDistance);
         Assert.Equal(2, reloaded.WaypointLabelMode);
-        Assert.False(reloaded.AutoCaveView);
+        Assert.True(reloaded.AutoCaveView);
         Assert.Equal(2.5f, reloaded.MiniMapEnlargeScale);
         Assert.True(reloaded.MiniMapEnlargeToggle);
 
         reloaded.ResetPresentationToDefaults();
         Assert.Equal(1f, reloaded.MiniMapOpacity);
         Assert.Equal(64, reloaded.CreatureMarkerRange);
-        Assert.True(reloaded.AutoCaveView);
+        Assert.False(reloaded.AutoCaveView);
         Assert.False(reloaded.ShowChunkGrid);
     }
 
@@ -89,7 +89,7 @@ public sealed class SettingsBatchTests
         Assert.Equal(1f, settings.MiniMapOpacity);
         Assert.Equal(64, settings.CreatureMarkerRange);
         Assert.True(settings.ShowWaypointsInWorld);
-        Assert.True(settings.AutoCaveView);
+        Assert.False(settings.AutoCaveView);
     }
 
     [Fact]

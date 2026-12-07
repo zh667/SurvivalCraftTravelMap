@@ -523,7 +523,7 @@ public sealed class TravelMapSettingsStore
 
         public bool UseTextureGrain { get; set; }
 
-        public bool ShadowsFollowSun { get; set; } = true;
+        public bool ShadowsFollowSun { get; set; }
 
         public float MiniMapOpacity { get; set; } = 1f;
 
@@ -559,7 +559,7 @@ public sealed class TravelMapSettingsStore
 
         public bool ShowSpawnMarker { get; set; } = true;
 
-        public bool AutoCaveView { get; set; } = true;
+        public bool AutoCaveView { get; set; }
 
         public float MiniMapEnlargeScale { get; set; } = 2f;
 

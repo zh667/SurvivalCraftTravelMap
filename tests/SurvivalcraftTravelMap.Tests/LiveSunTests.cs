@@ -441,17 +441,18 @@ public sealed class LiveSunTests
     }
 
     [Fact]
-    public async Task Shadows_follow_the_sun_by_default_and_the_choice_is_saved()
+    public async Task Shadows_keep_the_fixed_sun_by_default_and_the_choice_is_saved()
     {
-        Assert.True(new TravelMapSettings().ShadowsFollowSun);
+        // Off by default (the user, 2026-12-07): the map's own fixed sun, as Diorama keeps its own.
+        Assert.False(new TravelMapSettings().ShadowsFollowSun);
         using var directory = new UiTemporaryDirectory();
         var store = new TravelMapSettingsStore(directory.Path);
         await File.WriteAllTextAsync(store.SettingsPath, "{\"schemaVersion\":3}", TestContext.Current.CancellationToken);
-        Assert.True((await store.LoadWithOutcomeAsync(TestContext.Current.CancellationToken)).Settings.ShadowsFollowSun);
+        Assert.False((await store.LoadWithOutcomeAsync(TestContext.Current.CancellationToken)).Settings.ShadowsFollowSun);
 
-        await store.SaveAsync(new TravelMapSettings { ShadowsFollowSun = false }, TestContext.Current.CancellationToken);
+        await store.SaveAsync(new TravelMapSettings { ShadowsFollowSun = true }, TestContext.Current.CancellationToken);
         var loaded = await new TravelMapSettingsStore(directory.Path).LoadWithOutcomeAsync(TestContext.Current.CancellationToken);
-        Assert.False(loaded.Settings.ShadowsFollowSun);
+        Assert.True(loaded.Settings.ShadowsFollowSun);
     }
 
     private static int Index(int x, int z) => (z * MapTile.Size) + x;
