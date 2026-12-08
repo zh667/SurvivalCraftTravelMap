@@ -1,4 +1,5 @@
 using SurvivalcraftTravelMap.Map;
+using SurvivalcraftTravelMap.Settings;
 using SurvivalcraftTravelMap.UI;
 using Xunit;
 
@@ -54,5 +55,12 @@ public sealed class TextureMipsTests
         var levels = mips.Build(new Rgba32[16 * 16], 16, 16);
         Assert.Equal(4, levels.Count);
         Assert.Equal(64, levels[0].Length);
+    }
+
+    [Fact]
+    public void Only_a_texture_whose_texels_may_shrink_below_a_pixel_wants_mipmaps()
+    {
+        Assert.True(new MiniMapTerrainTextureModel(MiniMapTerrainTextureOptions.ForLargeMap(LargeMapDetail.Standard, phone: false)).WantsMipmaps);
+        Assert.False(new MiniMapTerrainTextureModel(MiniMapTerrainTextureOptions.ForLargeMap(LargeMapDetail.Standard, phone: true)).WantsMipmaps);
     }
 }

@@ -760,10 +760,14 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
             return false;
         }
 
-        if (_terrainTexture is null || _terrainTexture.Width != textureSize || _terrainTexture.Height != textureHeight)
+        var mipmapped = _terrainTextureModel.WantsMipmaps;
+        if (_terrainTexture is null
+            || _terrainTexture.Width != textureSize
+            || _terrainTexture.Height != textureHeight
+            || (_terrainTexture.MipLevelsCount > 1) != mipmapped)
         {
             _terrainTexture?.Dispose();
-            _terrainTexture = new Texture2D(textureSize, textureHeight, TextureMips.FullChain, ColorFormat.Rgba8888);
+            _terrainTexture = new Texture2D(textureSize, textureHeight, mipmapped ? TextureMips.FullChain : 1, ColorFormat.Rgba8888);
             _ownsGraphicsResources = true;
             if (_deviceResetHandler is null)
             {
@@ -782,10 +786,13 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
         {
             var started = System.Diagnostics.Stopwatch.GetTimestamp();
             UploadTerrainTexturePixels(_terrainTexture, _terrainTextureModel.Pixels, 0);
-            var mips = _terrainMips.Build(_terrainTextureModel.Pixels, textureSize, textureHeight);
-            for (var level = 0; level < mips.Count && level + 1 < _terrainTexture.MipLevelsCount; level++)
+            if (_terrainTexture.MipLevelsCount > 1)
             {
-                UploadTerrainTexturePixels(_terrainTexture, mips[level], level + 1);
+                var mips = _terrainMips.Build(_terrainTextureModel.Pixels, textureSize, textureHeight);
+                for (var level = 0; level < mips.Count && level + 1 < _terrainTexture.MipLevelsCount; level++)
+                {
+                    UploadTerrainTexturePixels(_terrainTexture, mips[level], level + 1);
+                }
             }
 
             LastTerrainUploadMilliseconds = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;

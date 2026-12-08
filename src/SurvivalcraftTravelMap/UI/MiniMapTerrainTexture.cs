@@ -437,6 +437,15 @@ internal sealed class MiniMapTerrainTextureModel
     /// </summary>
     public float ScreenPixelsPerUnit { get; set; } = 1f;
 
+    /// <summary>
+    /// Whether the texture wants its mipmaps (<see cref="TextureMips"/>): only when a texel may be
+    /// smaller than a screen pixel. At the phone's cap of two a texel is always one to two screen
+    /// pixels across, so the GPU would never read past level 0 and building and uploading the
+    /// chain would only cost (some 5 ms of the CPU's and a third more upload a time; measured on
+    /// the phone, 2026-12-09).
+    /// </summary>
+    public bool WantsMipmaps => _options.MaxScreenPixelsPerTexel < 2f;
+
     /// <summary>Screen pixels one presented texel spans at this zoom.</summary>
     public float ScreenPixelsPerTexel(float blocksPerPixel) =>
         TexelSize(_presentedTexelShift) * MathF.Max(ScreenPixelsPerUnit, 1e-3f) / MathF.Max(blocksPerPixel, 1e-6f);

@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using SurvivalcraftTravelMap.Map;
 
@@ -83,23 +84,53 @@ internal sealed class TextureMips
     {
         var from = MemoryMarshal.Cast<Rgba32, uint>(source.AsSpan(0, sourceWidth * sourceHeight));
         var to = MemoryMarshal.Cast<Rgba32, uint>(target.AsSpan(0, targetWidth * targetHeight));
+        if (sourceWidth < 2 || sourceHeight < 2)
+        {
+            HalveThin(from, sourceWidth, sourceHeight, to, targetWidth, targetHeight);
+            return;
+        }
+
+        // The common case, without bounds checks: the spans above have checked the extents, and
+        // every index below stays within them (2 * targetWidth <= sourceWidth, likewise heights).
+        ref var input = ref MemoryMarshal.GetReference(from);
+        ref var output = ref MemoryMarshal.GetReference(to);
+        for (var z = 0; z < targetHeight; z++)
+        {
+            ref var upper = ref Unsafe.Add(ref input, z * 2 * sourceWidth);
+            ref var lower = ref Unsafe.Add(ref upper, sourceWidth);
+            ref var row = ref Unsafe.Add(ref output, z * targetWidth);
+            for (var x = 0; x < targetWidth; x++)
+            {
+                Unsafe.Add(ref row, x) = Average(
+                    Unsafe.Add(ref upper, 2 * x),
+                    Unsafe.Add(ref upper, (2 * x) + 1),
+                    Unsafe.Add(ref lower, 2 * x),
+                    Unsafe.Add(ref lower, (2 * x) + 1));
+            }
+        }
+    }
+
+    /// <summary>A source one texel wide or high: its texels repeat.</summary>
+    private static void HalveThin(ReadOnlySpan<uint> from, int sourceWidth, int sourceHeight, Span<uint> to, int targetWidth, int targetHeight)
+    {
         var stepX = sourceWidth > 1 ? 1 : 0;
         var stepZ = sourceHeight > 1 ? sourceWidth : 0;
         for (var z = 0; z < targetHeight; z++)
         {
             var row = (sourceHeight > 1 ? z * 2 : 0) * sourceWidth;
-            var output = z * targetWidth;
             for (var x = 0; x < targetWidth; x++)
             {
                 var i = row + (sourceWidth > 1 ? x * 2 : 0);
-                var a = from[i];
-                var b = from[i + stepX];
-                var c = from[i + stepZ];
-                var d = from[i + stepZ + stepX];
-                var low = (a & 0x00FF00FFu) + (b & 0x00FF00FFu) + (c & 0x00FF00FFu) + (d & 0x00FF00FFu) + 0x00020002u;
-                var high = ((a >> 8) & 0x00FF00FFu) + ((b >> 8) & 0x00FF00FFu) + ((c >> 8) & 0x00FF00FFu) + ((d >> 8) & 0x00FF00FFu) + 0x00020002u;
-                to[output + x] = ((low >> 2) & 0x00FF00FFu) | (((high >> 2) & 0x00FF00FFu) << 8);
+                to[(z * targetWidth) + x] = Average(from[i], from[i + stepX], from[i + stepZ], from[i + stepZ + stepX]);
             }
         }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint Average(uint a, uint b, uint c, uint d)
+    {
+        var low = (a & 0x00FF00FFu) + (b & 0x00FF00FFu) + (c & 0x00FF00FFu) + (d & 0x00FF00FFu) + 0x00020002u;
+        var high = ((a >> 8) & 0x00FF00FFu) + ((b >> 8) & 0x00FF00FFu) + ((c >> 8) & 0x00FF00FFu) + ((d >> 8) & 0x00FF00FFu) + 0x00020002u;
+        return ((low >> 2) & 0x00FF00FFu) | (((high >> 2) & 0x00FF00FFu) << 8);
     }
 }
