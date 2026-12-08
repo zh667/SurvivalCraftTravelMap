@@ -610,6 +610,7 @@ public sealed class MiniMapTerrainTextureTests
         // deferred, and it must arrive with the previous terrain minified into it rather than with
         // a blank buffer that then has to be repainted from scratch.
         source.Color = new Rgba32(1, 2, 3, 255);
+        source.BumpVersion();
         var zoomedOut = new MapTransform(Vector2.Zero, 4f, new Vector2(850f, 478f));
         time += 1.0;
         model.Update(source, zoomedOut, 0f, time);

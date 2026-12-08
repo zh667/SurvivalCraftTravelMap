@@ -38,11 +38,22 @@ internal sealed record MiniMapTerrainTextureOptions
     /// The mini map as drawn: <see cref="MiniMap"/> with its texels sized by the screen
     /// (<see cref="MatchScreenPixels"/>), within about 4 MB.
     /// </summary>
-    public static MiniMapTerrainTextureOptions MiniMapOnScreen { get; } = MiniMap with
+    public static MiniMapTerrainTextureOptions MiniMapOnScreen { get; } = ForMiniMapOnScreen(OperatingSystem.IsAndroid());
+
+    /// <summary>
+    /// <see cref="MiniMapOnScreen"/> for a phone or a computer. Zoomed out it shows painted tiles
+    /// (<see cref="PaintedTileBudgetBytes"/>), and painting a tile the first time costs a millisecond
+    /// or two, so the fill runs off the render thread, as the large map's does.
+    /// </summary>
+    public static MiniMapTerrainTextureOptions ForMiniMapOnScreen(bool phone) => MiniMap with
     {
         MatchScreenPixels = true,
         MaxTexelCount = 1_024 * 1_024,
-        MaxScreenPixelsPerTexel = ScreenPixelsPerTexelCap(OperatingSystem.IsAndroid()),
+        MaxScreenPixelsPerTexel = ScreenPixelsPerTexelCap(phone),
+        PaintedTileBudgetBytes = phone ? 4L << 20 : 8L << 20,
+        FillsInBackground = true,
+        RefillTimeBudgetSeconds = 0.004,
+        ResetRefillTimeBudgetSeconds = 0.008,
     };
 
     /// <summary>The most screen pixels one texel may cover on a computer: never visibly blocky.</summary>
@@ -101,11 +112,17 @@ internal sealed record MiniMapTerrainTextureOptions
             DetailTexelsPerBlock = MiniMapTerrainTextureModel.MaxDetailTexelsPerBlock,
             DetailMaxTextureSize = detailTextureSize,
 
-            // Pinch zoom crosses into the detail on the way in: it comes in from 2.5 to 5 screen
-            // pixels a block rather than all at once (the user asked, 2026-12-07). Measured on
-            // the screen, so it comes in at the same size whatever the interface scale.
-            DetailFadeStartBlocksPerPixel = 0.4f,
-            DetailFullBlocksPerPixel = 0.2f,
+            // The detail is whole at every zoom (no fade-in): zoomed out, a texel shows the
+            // detailed picture averaged (painted tiles), so zooming in only sharpens what was
+            // already there, rather than bringing corners and outlines in (2026-12-08; they faded
+            // in from 2.5 to 5 screen pixels a block before, the user's 2026-12-07 request).
+            PaintedTileBudgetBytes = (detail, phone) switch
+            {
+                (LargeMapDetail.PowerSaver, _) => 8L << 20,
+                (LargeMapDetail.High, false) => 64L << 20,
+                (_, true) => 12L << 20,
+                _ => 32L << 20,
+            },
             RefillTexelBudgetPerFrame = refillBudget,
             ResetRefillTexelBudget = refillBudget * 2,
             RefillTimeBudgetSeconds = refillSeconds,
@@ -136,6 +153,13 @@ internal sealed record MiniMapTerrainTextureOptions
             VersionPollIntervalSeconds = 0.5,
         };
     }
+
+    /// <summary>
+    /// Memory for map tiles painted once and halved for zooming out (<see cref="PaintedTileCache"/>):
+    /// with it, a texel of a block or more is that size's average of the detailed picture, so every
+    /// zoom shows the same picture. 0 paints each texel from averaged heights and colours instead.
+    /// </summary>
+    public long PaintedTileBudgetBytes { get; init; }
 
     /// <summary>Upper bound for the square buffer's side, in texels. Powers of two only.</summary>
     public int MaxTextureSize { get; init; } = MiniMapTerrainTextureModel.MaxTextureSize;
@@ -340,6 +364,9 @@ internal sealed class MiniMapTerrainTextureModel
     private int _presentedTextureHeight;
     private int _presentedTexelShift;
     private MapDetailPainter? _detailPainter;
+    private PaintedTileCache? _paintedTiles;
+    private IExploredMapPixelSource? _paintedSource;
+    private IExploredMapTileVersionSource? _fillVersionSource;
     private int _patternVersion = MapTopPatterns.Version;
     private long _presentedOriginX;
     private long _presentedOriginZ;
@@ -520,6 +547,14 @@ internal sealed class MiniMapTerrainTextureModel
         if (!TryCollectBackgroundFill())
         {
             return false;
+        }
+
+        // Painted tiles belong to the source they were read from (the surface, the caves, a world):
+        // tile versions of another source say nothing about them.
+        if (!ReferenceEquals(source, _paintedSource))
+        {
+            _paintedSource = source;
+            _paintedTiles?.Clear();
         }
 
         // Colours depend on the season (snow and ice come and go with it), so a season step
@@ -958,6 +993,7 @@ internal sealed class MiniMapTerrainTextureModel
         Array.Fill(_cellVersions, UnfilledVersion);
         Array.Fill(_cellDetails, CellDetail.Empty);
         _lastSeenMutationVersion = long.MinValue;
+        _paintedTiles?.Clear();
 
         // The cleared buffer has to reach the GPU: dropping the previous world layer is the point.
         Publish(requestUpload: true);
@@ -1475,6 +1511,7 @@ internal sealed class MiniMapTerrainTextureModel
         int texelBudget,
         double timeBudgetSeconds)
     {
+        _fillVersionSource = versionSource;
         var costPerCell = CellRefillCost(coarse: false);
         var coarseCostPerCell = CellRefillCost(coarse: true);
         var deadline = timeBudgetSeconds > 0.0
@@ -1595,6 +1632,12 @@ internal sealed class MiniMapTerrainTextureModel
         var cellWorldX = _originX + ((long)startTexelX * texelBlocks);
         var cellWorldZ = _originZ + ((long)startTexelZ * texelBlocks);
         var worldInRange = IsWorldInRange(cellWorldX, cellWorldZ);
+        if (worldInRange && UsesPaintedTiles)
+        {
+            FillCellFromPaintedTiles(session, startTexelX, startTexelZ, cellWorldX, cellWorldZ);
+            return;
+        }
+
         if (worldInRange && aggregate is not null && _fillLight is { } light && _texelShift > LiveLightShiftReach && !_oblique)
         {
             FillCellLitFromAverages(aggregate, light, paint, texelBlocks, cellWorldX, cellWorldZ, startTexelX, startTexelZ);
@@ -1634,6 +1677,105 @@ internal sealed class MiniMapTerrainTextureModel
             }
         }
     }
+
+    /// <summary>
+    /// Whether texels of a block or more come from <see cref="PaintedTileCache"/>: the terrain painter
+    /// (not the glow layer), from above, with the recorded light. The live sun lights far texels
+    /// from their average heights instead (<see cref="FillCellLitFromAverages"/>).
+    /// </summary>
+    private bool UsesPaintedTiles =>
+        _options.PaintedTileBudgetBytes > 0 && Painter == MapShading.Paint && _fillLight is null && !_oblique && _texelShift >= 0;
+
+    /// <summary>
+    /// Paints a cell from its tiles' painted levels: a texel of 2^s blocks is level s of its tile,
+    /// and past a tile (s above <see cref="PaintedTileCache.TopLevel"/>) the average of the tiles'
+    /// single texels. Cells are aligned to whole tiles.
+    /// </summary>
+    private void FillCellFromPaintedTiles(
+        IExploredMapReadSession session,
+        int startTexelX,
+        int startTexelZ,
+        long cellWorldX,
+        long cellWorldZ)
+    {
+        _paintedTiles ??= new PaintedTileCache(_options.PaintedTileBudgetBytes);
+        var key = new PaintedTileCache.PaintKey(
+            _fillPaint with { Strength = _bakedShadingStrength },
+            _fillSeason,
+            MapTopPatterns.Version,
+            MapTopPatterns.Strength);
+        var size = _textureSize;
+        var n = _cellTexels;
+        var shift = _texelShift;
+        var tileX0 = (int)(cellWorldX >> 6);
+        var tileZ0 = (int)(cellWorldZ >> 6);
+        if (shift <= PaintedTileCache.TopLevel)
+        {
+            var side = PaintedTileCache.LevelSide(shift);
+            var tiles = Math.Max(1, n / side);
+            for (var tz = 0; tz < tiles; tz++)
+            {
+                for (var tx = 0; tx < tiles; tx++)
+                {
+                    var level = PaintedTile(session, tileX0 + tx, tileZ0 + tz, key, shift);
+                    for (var z = 0; z < side; z++)
+                    {
+                        var target = _pixels.AsSpan(((startTexelZ + (tz * side) + z) * size) + startTexelX + (tx * side), side);
+                        if (level is null)
+                        {
+                            target.Clear();
+                        }
+                        else
+                        {
+                            level.AsSpan(z * side, side).CopyTo(target);
+                        }
+                    }
+                }
+            }
+
+            return;
+        }
+
+        // A texel spans span x span tiles: average their single texels, as the levels themselves do.
+        var span = 1 << (shift - PaintedTileCache.TopLevel);
+        for (var z = 0; z < n; z++)
+        {
+            var row = ((startTexelZ + z) * size) + startTexelX;
+            for (var x = 0; x < n; x++)
+            {
+                long r = 0, g = 0, b = 0, a = 0;
+                for (var dz = 0; dz < span; dz++)
+                {
+                    for (var dx = 0; dx < span; dx++)
+                    {
+                        if (PaintedTile(session, tileX0 + (x * span) + dx, tileZ0 + (z * span) + dz, key, PaintedTileCache.TopLevel) is { } top)
+                        {
+                            var texel = top[0];
+                            r += texel.R * texel.A;
+                            g += texel.G * texel.A;
+                            b += texel.B * texel.A;
+                            a += texel.A;
+                        }
+                    }
+                }
+
+                _pixels[row + x] = a == 0
+                    ? default
+                    : new Rgba32((byte)(r / a), (byte)(g / a), (byte)(b / a), (byte)(a / (span * span)));
+            }
+        }
+    }
+
+    private Rgba32[]? PaintedTile(IExploredMapReadSession session, int tileX, int tileZ, in PaintedTileCache.PaintKey key, int level)
+    {
+        var version = _fillVersionSource?.GetTileMutationVersion(tileX, tileZ) ?? 0L;
+        return _paintedTiles!.Get(session, tileX, tileZ, version, key, level);
+    }
+
+    /// <summary>Painted tiles held and painted so far (the lab reads these).</summary>
+    internal int PaintedTileCount => _paintedTiles?.Count ?? 0;
+
+    internal int PaintedTilePaints => _paintedTiles?.PaintCount ?? 0;
 
     /// <summary>
     /// Paints a far-out cell under the live sun: each texel's slope shade is worked out from the

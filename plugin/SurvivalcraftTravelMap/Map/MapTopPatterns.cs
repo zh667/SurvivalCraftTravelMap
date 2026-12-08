@@ -92,6 +92,18 @@ public static class MapTopPatterns
         return 1f + (strength * (factor - 1f));
     }
 
+    /// <summary>The factor a block's texels average to at <paramref name="strength"/>, whichever way it is turned.</summary>
+    public static float MeanFactor(float[] pattern, float strength)
+    {
+        var sum = 0f;
+        for (var i = 0; i < Size * Size; i++)
+        {
+            sum += pattern[i];
+        }
+
+        return 1f + (strength * ((sum / (Size * Size)) - 1f));
+    }
+
     /// <summary>One of eight ways to turn a block's grain, fixed per block position.</summary>
     public static int OrientationAt(int x, int z)
     {

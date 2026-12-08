@@ -119,17 +119,16 @@ public sealed class MapDetailPainterTests
     }
 
     [Fact]
-    public void The_large_map_fades_detail_in_from_2_5_to_5_screen_pixels_a_block_in_quarter_steps()
+    public void The_detail_is_whole_at_every_zoom()
     {
-        // Read in blocks per screen pixel, so the detail comes in at the same size on any interface scale.
+        // Zoomed out, texels show the detailed picture averaged (painted tiles), so the detail no
+        // longer fades in on the way in (2026-12-08); it faded in from 2.5 to 5 screen pixels before.
         var large = new MiniMapTerrainTextureModel(MiniMapTerrainTextureOptions.ForLargeMap(LargeMapDetail.Standard));
-        Assert.Equal(0f, large.DetailAmount(0.4f));
-        Assert.Equal(0.5f, large.DetailAmount(0.3f));
-        Assert.Equal(0.25f, large.DetailAmount(0.36f));
-        Assert.Equal(1f, large.DetailAmount(0.2f));
-        Assert.Equal(1f, large.DetailAmount(0.15f));
+        foreach (var blocksPerPixel in new[] { 0.15f, 0.2f, 0.3f, 0.36f, 0.4f, 1f })
+        {
+            Assert.Equal(1f, large.DetailAmount(blocksPerPixel));
+        }
 
-        // The mini map's closest zoom is 0.5: its detail stays whole there.
         Assert.Equal(1f, new MiniMapTerrainTextureModel(MiniMapTerrainTextureOptions.MiniMap).DetailAmount(0.5f));
     }
 

@@ -140,7 +140,7 @@ internal sealed class MapDetailPainter
         var n = texelsPerBlock;
         var amount = Math.Clamp(Amount, 0f, 1f);
         var grain = MapTopPatterns.Strength * amount;
-        var outlineStrength = (n >= 4 ? Outline : Outline / 2f) * amount;
+        var outlineStrength = Outline * amount;
         for (var bz = 0; bz < blocksZ; bz++)
         {
             for (var bx = 0; bx < blocksX; bx++)
@@ -223,11 +223,9 @@ internal sealed class MapDetailPainter
                         var fx = (tx + 0.5f) / n;
                         var ao = 1f + ((Bilinear(nw, ne, sw, se, fx, fz) - 1f) * amount);
                         var sun = shadowEdge ? bakedSun + ((SunAt(gx + fx, gz + fz, height, bakedSun) - bakedSun) * amount) : bakedSun;
-                        var edge = 1f;
-                        if ((tz == 0 && outlineN) || (tz == n - 1 && outlineS) || (tx == 0 && outlineW) || (tx == n - 1 && outlineE))
-                        {
-                            edge = 1f - outlineStrength;
-                        }
+                        var sides = ((tz == 0 && outlineN) ? 1 : 0) + ((tz == n - 1 && outlineS) ? 1 : 0)
+                            + ((tx == 0 && outlineW) ? 1 : 0) + ((tx == n - 1 && outlineE) ? 1 : 0);
+                        var edge = sides == 0 ? 1f : 1f - (outlineStrength * EdgeShare(n, sides));
 
                         var painted = MapShading.PaintDetail(pixel, color, paint, sun, ao, edge);
                         target[row + tx] = pattern is null ? painted : MapTopPatterns.Apply(painted, MapTopPatterns.Factor(pattern, tx, tz, n, grain, turn));
@@ -235,6 +233,132 @@ internal sealed class MapDetailPainter
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// Paints each block as one texel: what <see cref="Paint"/> draws across the block at four texels
+    /// a block (with all of its detail), averaged. Zoomed out, the map shows these averaged again
+    /// (<see cref="PaintedTileCache"/>), so every zoom shows the same picture made smaller, as
+    /// Diorama's mipmaps do, instead of a picture painted anew from averaged heights and colours.
+    /// <para>
+    /// Worked out per block rather than texel by texel, which would cost sixteen times as much:
+    /// the light is linear in the corner occlusion (<see cref="MapShading.PaintDetail"/>), and the
+    /// bilinear blend of the four corners averages to their mean; an outline darkens one row of four
+    /// texels by <see cref="Outline"/> (or of two by half as much), a side's share of the block either
+    /// way; grain averages to its pattern's mean; and the sun shares already recorded for each block
+    /// are what the texels' own rays average to. What stays approximate is the colour curve on top,
+    /// which bends the mean of a corner's texels by about a level.
+    /// </para>
+    /// </summary>
+    public void PaintMeans(
+        IExploredMapReadSession session,
+        int worldX,
+        int worldZ,
+        int blocks,
+        in MapPaint paint,
+        MapSeason season,
+        Rgba32[] target,
+        int targetStart,
+        int stride)
+    {
+        var light = LiveSun.Current;
+        _sunDx = light.Dx;
+        _sunDz = light.Dz;
+        _coreX = _sunDx < 0f ? Reach : Ring;
+        _coreZ = _sunDz < 0f ? Reach : Ring;
+        var sideX = Ring + blocks + Reach;
+        var sideZ = Ring + blocks + Reach;
+        if (_sideX * _sideZ < sideX * sideZ)
+        {
+            _pixels = new MapTerrainPixel[sideX * sideZ];
+            _found = new bool[sideX * sideZ];
+            _heights = new int[sideX * sideZ];
+        }
+
+        _sideX = sideX;
+        _sideZ = sideZ;
+        _heights.AsSpan(0, sideX * sideZ).Fill(Unknown);
+        _found.AsSpan(0, sideX * sideZ).Clear();
+        var originX = worldX - _coreX;
+        var originZ = worldZ - _coreZ;
+        _maximumHeight = Unknown;
+        for (var gz = _coreZ - Ring; gz < _coreZ + blocks + Ring; gz++)
+        {
+            for (var gx = _coreX - Ring; gx < _coreX + blocks + Ring; gx++)
+            {
+                Read(session, originX, originZ, gx, gz);
+            }
+        }
+
+        var grain = MapTopPatterns.Strength;
+        for (var bz = 0; bz < blocks; bz++)
+        {
+            var row = targetStart + (bz * stride);
+            for (var bx = 0; bx < blocks; bx++)
+            {
+                var gx = bx + _coreX;
+                var gz = bz + _coreZ;
+                var index = (gz * sideX) + gx;
+                if (!_found[index])
+                {
+                    target[row + bx] = default;
+                    continue;
+                }
+
+                var pixel = _pixels[index];
+                var color = SeasonalTerrainColor.Resolve(pixel.Color, pixel.Season, season);
+                var relief = pixel.Relief;
+                if (!relief.IsKnown || color.A == 0 || paint.Look == MapLook.Flat)
+                {
+                    target[row + bx] = MapShading.Paint(pixel, color, paint);
+                    continue;
+                }
+
+                var height = relief.Height;
+                var north = Higher(gx, gz - 1, height);
+                var south = Higher(gx, gz + 1, height);
+                var west = Higher(gx - 1, gz, height);
+                var east = Higher(gx + 1, gz, height);
+                var ao = (Corner(west, north, Higher(gx - 1, gz - 1, height))
+                    + Corner(east, north, Higher(gx + 1, gz - 1, height))
+                    + Corner(west, south, Higher(gx - 1, gz + 1, height))
+                    + Corner(east, south, Higher(gx + 1, gz + 1, height))) / 4f;
+                var edge = 1f - (Outline * OutlinedShare(
+                    Rise(gx, gz - 1, height) >= OutlineRise,
+                    Rise(gx, gz + 1, height) >= OutlineRise,
+                    Rise(gx - 1, gz, height) >= OutlineRise,
+                    Rise(gx + 1, gz, height) >= OutlineRise));
+                var painted = ao >= 1f && edge >= 1f
+                    ? MapShading.Paint(pixel, color, paint)
+                    : MapShading.PaintDetail(pixel, color, paint, relief.Sun / 255f, ao, edge);
+                if (grain > 0f && relief.WaterDepth == 0 && MapTopPatterns.TryGet(relief.Content, out var pattern))
+                {
+                    painted = MapTopPatterns.Apply(painted, MapTopPatterns.MeanFactor(pattern, grain));
+                }
+
+                target[row + bx] = painted;
+            }
+        }
+    }
+
+    /// <summary>
+    /// How much of a full outline a texel along <paramref name="sides"/> outlined sides takes. Four
+    /// texels a side: the whole outline, a row of texels being the outline. Two a side: a texel
+    /// stands for a quarter of the four-a-side block, of which a side's outline darkens half, and two
+    /// sides' outlines three texels in four; so the block averages as it does at four a side.
+    /// </summary>
+    private static float EdgeShare(int texelsPerBlock, int sides) =>
+        texelsPerBlock >= 4 ? 1f : sides == 1 ? 0.5f : 0.75f;
+
+    /// <summary>
+    /// The share of a block's texels, four a side, that lie along an outlined side: a row of four
+    /// for each side, a corner texel shared by two sides counted once.
+    /// </summary>
+    internal static float OutlinedShare(bool north, bool south, bool west, bool east)
+    {
+        var sides = (north ? 1 : 0) + (south ? 1 : 0) + (west ? 1 : 0) + (east ? 1 : 0);
+        var shared = ((north && west) ? 1 : 0) + ((north && east) ? 1 : 0) + ((south && west) ? 1 : 0) + ((south && east) ? 1 : 0);
+        return ((4 * sides) - shared) / 16f;
     }
 
     private void Read(IExploredMapReadSession session, int originX, int originZ, int gx, int gz)
