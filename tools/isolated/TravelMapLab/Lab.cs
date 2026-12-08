@@ -361,7 +361,7 @@ public class Lab : ModLoader
             follow?.SetValue(settings, live);
             pinnedTime = time;
             foreach (var x in Seconds(2)) yield return x;
-            foreach (var zoom in new[] { 0.25f, 0.35f, 0.5f, 0.7f, 0.95f, 1.05f, 1.3f, 1.45f, 1.9f, 2.1f, 2.6f, 2.9f, 4f })
+            foreach (var zoom in new[] { 0.25f, 0.35f, 0.5f, 0.7f, 0.95f, 1.05f, 1.3f, 1.45f, 1.9f, 2.1f, 2.6f, 2.9f, 4f, 0.125f, 0.0625f })
             {
                 phase = $"zoom {config} {zoom}";
                 var dialog = OpenLargeMap(center);

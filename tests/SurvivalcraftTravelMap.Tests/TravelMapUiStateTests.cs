@@ -225,7 +225,7 @@ public sealed class TravelMapUiStateTests
 
         Assert.Equal(transform, outside);
         Assert.Equal(transform, blocked);
-        Assert.Equal(2f / MathF.Sqrt(2f), zoomed.BlocksPerPixel, 5);
+        Assert.Equal(2f / TravelMapUiController.WheelZoomFactor, zoomed.BlocksPerPixel, 5);
         Assert.Equal(zoomed.BlocksPerPixel, settings.MiniMapBlocksPerPixel);
         Assert.Equal(1, saves);
     }
@@ -365,7 +365,7 @@ public sealed class TravelMapUiStateTests
     }
 
     [Fact]
-    public void Wheel_uses_sqrt2_steps_and_keeps_world_under_mouse_anchored()
+    public void Wheel_uses_quarter_steps_and_keeps_world_under_mouse_anchored()
     {
         var pointer = new Vector2(137f, 211f);
         var transform = new MapTransform(new Vector2(1000f, -400f), 2f, new Vector2(800f, 600f));
@@ -374,7 +374,7 @@ public sealed class TravelMapUiStateTests
         var command = _controller.HandleWheel(transform, pointer, 1f, isHovered: true, 0.25f, 32f);
 
         var zoomed = Assert.IsType<MapTransform>(command.Transform);
-        Assert.Equal(2f / MathF.Sqrt(2f), zoomed.BlocksPerPixel, 5);
+        Assert.Equal(2f / 1.25f, zoomed.BlocksPerPixel, 5);
         Assert.Equal(worldBefore.X, zoomed.ScreenToWorld(pointer).X, 4);
         Assert.Equal(worldBefore.Y, zoomed.ScreenToWorld(pointer).Y, 4);
     }
@@ -414,7 +414,7 @@ public sealed class TravelMapUiStateTests
         var pointer = new Vector2(37f, 151f);
         var point = new Vector2(-95.25f, 110.75f);
         var transform = new MapTransform(new Vector2(-32f, 48f), 2f, new Vector2(192f));
-        var scales = new[] { 2f, 0.5f, 0.35355335f, 0.25f, 1f, 8f, 2f };
+        var scales = new[] { 2f, 0.8192f, 0.65536f, 0.524288f, 1.28f, 4.8828125f, 2f };
         var wheelSteps = new[] { 0f, 4f, 1f, 1f, -4f, -6f, 4f };
         var panDeltas = new[]
         {
@@ -1240,7 +1240,7 @@ public sealed class TravelMapSettingsStoreTests
         Assert.Equal(TravelMapSettingsLoadOutcome.MigratedUnversioned, result.Outcome);
         Assert.Equal(384, result.Settings.MiniMapSize);
         Assert.Equal(8f, result.Settings.MiniMapBlocksPerPixel);
-        Assert.Equal(0.25f, result.Settings.LargeMapBlocksPerPixel);
+        Assert.Equal(TravelMapSettings.LargeMapMinBlocksPerPixel, result.Settings.LargeMapBlocksPerPixel);
         Assert.Equal(384, persisted.RootElement.GetProperty("MiniMapSize").GetInt32());
         Assert.Equal(3, persisted.RootElement.GetProperty("schemaVersion").GetInt32());
     }

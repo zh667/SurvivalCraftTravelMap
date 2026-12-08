@@ -237,11 +237,20 @@ public sealed class TravelMapSettings
         MiniMapEnlargeToggle = defaults.MiniMapEnlargeToggle;
     }
 
+    /// <summary>
+    /// The large map's closest zoom: 16 pixels a block, as close as Diorama goes (it was 4). Past
+    /// four pixels a block the detailed texels (four a block) are only magnified, crisply.
+    /// </summary>
+    public const float LargeMapMinBlocksPerPixel = 1f / 16f;
+
+    /// <summary>The large map's farthest zoom.</summary>
+    public const float LargeMapMaxBlocksPerPixel = 32f;
+
     public void Normalize()
     {
         MiniMapSize = NearestSupportedSize(MiniMapSize);
         MiniMapBlocksPerPixel = ClampOrDefault(MiniMapBlocksPerPixel, 0.5f, 8f, 1f);
-        LargeMapBlocksPerPixel = ClampOrDefault(LargeMapBlocksPerPixel, 0.25f, 32f, 2f);
+        LargeMapBlocksPerPixel = ClampOrDefault(LargeMapBlocksPerPixel, LargeMapMinBlocksPerPixel, LargeMapMaxBlocksPerPixel, 2f);
         NightMinimumBrightness = ClampOrDefault(NightMinimumBrightness, 0.4f, 1f, 0.4f);
         CreatureMarkerSize = ClampOrDefault(CreatureMarkerSize, 3f, 16f, 5f);
         CompassFontScale = ClampOrDefault(CompassFontScale, 0.5f, 2f, 1f);

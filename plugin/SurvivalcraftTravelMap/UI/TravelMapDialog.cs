@@ -669,8 +669,8 @@ public sealed class TravelMapDialog : Dialog
             local,
             wheelSteps,
             hovered,
-            0.25f,
-            32f);
+            TravelMapSettings.LargeMapMinBlocksPerPixel,
+            TravelMapSettings.LargeMapMaxBlocksPerPixel);
         ApplyTransformCommand(zoom);
 
         if (hovered && Input.IsMouseButtonDown(MouseButton.Left))
@@ -827,8 +827,8 @@ public sealed class TravelMapDialog : Dialog
         var update = _touchGesture.Update(
             touches,
             _surface.Transform,
-            minimumBlocksPerPixel: 0.25f,
-            maximumBlocksPerPixel: 32f);
+            minimumBlocksPerPixel: TravelMapSettings.LargeMapMinBlocksPerPixel,
+            maximumBlocksPerPixel: TravelMapSettings.LargeMapMaxBlocksPerPixel);
         ApplyTransformCommand(update.Command);
         return update.Consumed;
     }
