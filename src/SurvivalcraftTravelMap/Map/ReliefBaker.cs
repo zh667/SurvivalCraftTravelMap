@@ -136,7 +136,9 @@ public sealed class ReliefBaker(ExplorationTileStore store, Func<int, int> emitt
 
         using (lease!)
         {
-            lease!.Tile.SetReliefLight(coordinate.LocalX, coordinate.LocalZ, sun, sky, glow, _calculator.Complete);
+            // Worked out the same as before (most neighbours of a chunk recorded again): the map
+            // need not be drawn again, nor the tile saved.
+            lease!.Unchanged = !lease.Tile.SetReliefLight(coordinate.LocalX, coordinate.LocalZ, sun, sky, glow, _calculator.Complete);
         }
 
         return true;

@@ -151,11 +151,6 @@ public sealed class TravelMapSettingsWidget : CanvasWidget
                 : global::SurvivalcraftTravelMap.Map.MapLook.Flat));
 
         settingsStack.Children.Add(CreateToggle(
-            TravelMapText.Get("shadowsFollowSun", "影子跟着太阳走（早晚方向不同，夜里变淡）"),
-            () => settings.ShadowsFollowSun,
-            value => settings.ShadowsFollowSun = value));
-
-        settingsStack.Children.Add(CreateToggle(
             TravelMapText.Get("useTextureGrain", "放大时画出方块贴图颗粒"),
             () => settings.UseTextureGrain,
             value => settings.UseTextureGrain = value));

@@ -303,12 +303,20 @@ public sealed class PackageStructureTests
         var recordedBranch = ExtractBraceBlock(
             attemptLoop,
             "if (result == ExplorationRecordResult.Recorded)");
+        var unchangedBranch = ExtractBraceBlock(
+            attemptLoop,
+            "else if (result == ExplorationRecordResult.Unchanged)");
         var exceptionHandler = ExtractBraceBlock(attemptLoop, "catch (Exception exception)");
 
         AssertCodeContains(attemptLoop, "try");
         AssertCodeContains(attemptLoop, "_explorationRecorder.RecordChunk(chunk)");
         AssertCodeContains(recordedBranch, "_explorationScheduler.MarkCompleted(chunk);");
-        Assert.Equal(1, CountOccurrences(exploration, "MarkCompleted("));
+        AssertCodeContains(recordedBranch, "_reliefBaker?.MarkRecorded(chunk);");
+
+        // A chunk sampled again and found as stored is done too, with no light to work out again.
+        AssertCodeContains(unchangedBranch, "_explorationScheduler.MarkCompleted(chunk);");
+        AssertCodeDoesNotContain(unchangedBranch, "MarkRecorded");
+        Assert.Equal(2, CountOccurrences(exploration, "MarkCompleted("));
         AssertCodeContains(attemptLoop, "result == ExplorationRecordResult.Pressure");
         AssertCodeContains(attemptLoop, "pressured = true;");
 

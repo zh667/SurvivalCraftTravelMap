@@ -35,7 +35,6 @@
     "mapLookOblique": "3B",
     "useTextureGrain": "Yakınlaştırınca blok doku dokusunu çiz",
     "mapLighting": "Aydınlatma (gölgeler, köşe ve basamak gölgeleri)",
-    "shadowsFollowSun": "Gölgeler güneşi izler (sabah ve akşam farklı, gece soluk)",
     "sectionMiniMap": "Mini harita (N veya uzun bas: büyüt)",
     "miniMapOpacity": "Opaklık %",
     "mapTextScale": "Yazı boyutu",

@@ -35,7 +35,6 @@
     "mapLookOblique": "立体",
     "useTextureGrain": "拡大時にブロックのテクスチャの粒を描く",
     "mapLighting": "光と影（影・角や段差の陰影）",
-    "shadowsFollowSun": "影が太陽に合わせて動く（朝夕で向きが変わり、夜は薄い）",
     "sectionMiniMap": "ミニマップ（N か長押しで拡大）",
     "miniMapOpacity": "不透明度 %",
     "mapTextScale": "文字サイズ",

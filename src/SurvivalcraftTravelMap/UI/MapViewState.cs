@@ -116,12 +116,9 @@ internal sealed class MapViewPixelSource(
     IExploredMapTileIndexSource,
     IExploredMapLodSource,
     IBoundedExploredMapTileIndexSource,
-    IExploredMapTileVersionSource,
-    ILiveLitMapSource
+    IExploredMapTileVersionSource
 {
     private IExploredMapPixelSource Active => mode() == MapViewMode.Cave ? cave() : surface;
-
-    bool ILiveLitMapSource.IsLiveLit => Active is ILiveLitMapSource { IsLiveLit: true };
 
     // The mini map's texture cache treats a source without version stamps as immutable after the
     // initial fill (refresh only on scroll/reset), so this wrapper must forward the active

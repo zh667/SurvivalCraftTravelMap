@@ -35,7 +35,6 @@
     "mapLookOblique": "3D",
     "useTextureGrain": "Pokazuj ziarno tekstur bloków po przybliżeniu",
     "mapLighting": "Oświetlenie (cienie, narożniki i stopnie)",
-    "shadowsFollowSun": "Cienie podążają za słońcem (rano i wieczorem inne, nocą słabe)",
     "sectionMiniMap": "Minimapa (przytrzymaj N lub ją: powiększ)",
     "miniMapOpacity": "Krycie %",
     "mapTextScale": "Rozmiar tekstu",

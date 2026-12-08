@@ -35,7 +35,6 @@
     "mapLookOblique": "立体",
     "useTextureGrain": "放大时画出方块贴图颗粒",
     "mapLighting": "光照（影子、墙角和台阶的明暗）",
-    "shadowsFollowSun": "影子跟着太阳走（早晚方向不同，夜里变淡）",
     "sectionMiniMap": "小地图（按住 N 或长按放大）",
     "miniMapOpacity": "不透明度 %",
     "mapTextScale": "坐标文字大小",

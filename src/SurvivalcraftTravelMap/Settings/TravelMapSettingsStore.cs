@@ -523,8 +523,6 @@ public sealed class TravelMapSettingsStore
 
         public bool UseTextureGrain { get; set; }
 
-        public bool ShadowsFollowSun { get; set; }
-
         public float MiniMapOpacity { get; set; } = 1f;
 
         public int CreatureMarkerRange { get; set; } = 64;
@@ -629,7 +627,6 @@ public sealed class TravelMapSettingsStore
                 HeightShadingStyle = ParseHeightShadingStyle(HeightShadingStyle, UseHeightShading),
                 MapLook = ParseMapLook(MapLook),
                 UseTextureGrain = UseTextureGrain,
-                ShadowsFollowSun = ShadowsFollowSun,
                 AcceptTeleportInvitations = AcceptTeleportInvitations,
                 ShowCreatureMarkers = ShowCreatureMarkers,
                 ShowBirdMarkers = ShowBirdMarkers,
@@ -685,7 +682,6 @@ public sealed class TravelMapSettingsStore
             HeightShadingStyle = settings.HeightShadingStyle.ToString(),
             MapLook = settings.MapLook.ToString(),
             UseTextureGrain = settings.UseTextureGrain,
-            ShadowsFollowSun = settings.ShadowsFollowSun,
             UseHeightShading = settings.HeightShadingStyle
                 != global::SurvivalcraftTravelMap.Settings.HeightShadingStyle.Off,
             AcceptTeleportInvitations = settings.AcceptTeleportInvitations,

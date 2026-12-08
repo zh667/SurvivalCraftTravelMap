@@ -35,7 +35,6 @@
     "mapLookOblique": "3D",
     "useTextureGrain": "Vẽ hạt kết cấu khối khi phóng to",
     "mapLighting": "Ánh sáng (bóng đổ, góc và bậc)",
-    "shadowsFollowSun": "Bóng đổ theo mặt trời (sáng và chiều khác nhau, mờ vào ban đêm)",
     "sectionMiniMap": "Bản đồ nhỏ (giữ N hoặc nhấn giữ: phóng to)",
     "miniMapOpacity": "Độ đục %",
     "mapTextScale": "Cỡ chữ",

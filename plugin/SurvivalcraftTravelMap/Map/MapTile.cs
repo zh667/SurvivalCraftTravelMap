@@ -201,7 +201,16 @@ public sealed class MapTile
     }
 
     /// <param name="relief">One <see cref="MapRelief"/> per pixel, or empty for none (cave layers).</param>
-    public void SetRegion(
+    /// <param name="reliefComplete">
+    /// False when the relief's sun, sky and glow are only placeholders, to be worked out by
+    /// <see cref="ReliefBaker"/>. Then a pixel recorded before keeps the sun, sky and glow it was
+    /// worked out with until the baker replaces them, rather than showing open sky with no shadow
+    /// or torch light for a moment; and a region recorded again exactly as it was changes nothing
+    /// at all (2026-12-09: chunks recorded again while the player slept, their grass and water
+    /// ticking over, flashed light and back).
+    /// </param>
+    /// <returns>Whether anything changed (the tile's version moved).</returns>
+    public bool SetRegion(
         int x,
         int z,
         int width,
@@ -273,8 +282,11 @@ public sealed class MapTile
                 nameof(relief));
         }
 
+        var keepLight = !relief.IsEmpty && !reliefComplete;
+        Span<byte> written = stackalloc byte[MapRelief.ByteCount];
         lock (_sync)
         {
+            var changed = false;
             for (var localZ = 0; localZ < height; localZ++)
             {
                 var tileRowStart = ((z + localZ) * Size) + x;
@@ -283,31 +295,64 @@ public sealed class MapTile
                 {
                     var pixelIndex = tileRowStart + localX;
                     var color = colors[sourceRowStart + localX];
+                    var colorIndex = pixelIndex * 4;
+                    var wasExplored = (_explored[pixelIndex >> 3] & (1 << (pixelIndex & 7))) != 0;
+                    changed |= wasExplored != (color.A != 0)
+                        || _colors[colorIndex] != color.R
+                        || _colors[colorIndex + 1] != color.G
+                        || _colors[colorIndex + 2] != color.B
+                        || _colors[colorIndex + 3] != color.A;
                     SetPixelCore(pixelIndex, color);
-                    _heightShades[pixelIndex] = color.A == 0 || heightShades.IsEmpty
+                    var shade = color.A == 0 || heightShades.IsEmpty
                         ? (byte)0
                         : heightShades[sourceRowStart + localX];
-                    _seasons[pixelIndex] = color.A == 0 || seasons.IsEmpty
+                    changed |= _heightShades[pixelIndex] != shade;
+                    _heightShades[pixelIndex] = shade;
+                    var season = color.A == 0 || seasons.IsEmpty
                         ? (byte)0
                         : seasons[sourceRowStart + localX];
+                    changed |= _seasons[pixelIndex] != season;
+                    _seasons[pixelIndex] = season;
                     var reliefBytes = _relief.AsSpan(pixelIndex * MapRelief.ByteCount, MapRelief.ByteCount);
                     if (color.A == 0 || relief.IsEmpty)
                     {
-                        reliefBytes.Clear();
+                        written.Clear();
                     }
                     else
                     {
-                        relief[sourceRowStart + localX].Write(reliefBytes);
+                        relief[sourceRowStart + localX].Write(written);
+                        if (keepLight && wasExplored && reliefBytes[0] != 0)
+                        {
+                            // Sun (1), sky (2) and glow (4) as last worked out, until baked again.
+                            written[1] = reliefBytes[1];
+                            written[2] = reliefBytes[2];
+                            written[4] = reliefBytes[4];
+                        }
                     }
+
+                    if (!changed && !written.SequenceEqual(reliefBytes))
+                    {
+                        changed = true;
+                    }
+
+                    written.CopyTo(reliefBytes);
                 }
             }
 
             var covered = (ushort)GetFullyCoveredChunkMask(x, z, endX, endZ);
-            _staleShadeChunks &= (ushort)~covered;
-            _provisionalReliefChunks = !relief.IsEmpty && !reliefComplete
+            var stale = (ushort)(_staleShadeChunks & ~covered);
+            if (keepLight && !changed && stale == _staleShadeChunks)
+            {
+                // Recorded again exactly as it was: its light stands as worked out.
+                return false;
+            }
+
+            _staleShadeChunks = stale;
+            _provisionalReliefChunks = keepLight
                 ? (ushort)(_provisionalReliefChunks | covered)
                 : (ushort)(_provisionalReliefChunks & ~covered);
             _version++;
+            return true;
         }
     }
 
@@ -353,7 +398,8 @@ public sealed class MapTile
     /// Writes the sun, sky and glow <see cref="ReliefBaker"/> worked out for the 16 x 16 chunk at
     /// local (<paramref name="x"/>, <paramref name="z"/>), to the pixels that have relief.
     /// </summary>
-    public void SetReliefLight(
+    /// <returns>Whether anything changed (the tile's version moved).</returns>
+    public bool SetReliefLight(
         int x,
         int z,
         ReadOnlySpan<byte> sun,
@@ -400,6 +446,8 @@ public sealed class MapTile
             {
                 _version++;
             }
+
+            return changed;
         }
     }
 

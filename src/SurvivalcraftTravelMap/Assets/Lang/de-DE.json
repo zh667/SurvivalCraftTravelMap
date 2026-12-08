@@ -35,7 +35,6 @@
     "mapLookOblique": "3D",
     "useTextureGrain": "Blocktextur-Körnung beim Hineinzoomen zeigen",
     "mapLighting": "Beleuchtung (Schatten, Ecken- und Stufenschattierung)",
-    "shadowsFollowSun": "Schatten folgen der Sonne (morgens und abends anders, nachts schwach)",
     "sectionMiniMap": "Minimap (N halten oder lange drücken: größer)",
     "miniMapOpacity": "Deckkraft %",
     "mapTextScale": "Textgröße",

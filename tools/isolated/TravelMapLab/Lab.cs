@@ -157,7 +157,6 @@ public class Lab : ModLoader
                 "look" => Look(),
                 "colorcheck" => ColorCheck(),
                 "settings" => SettingsBatch(),
-                "sun" => SunMode(),
                 "zoom" => ZoomMode(),
                 "sleep" => SleepMode(),
                 _ => Season(),
@@ -195,7 +194,6 @@ public class Lab : ModLoader
         var settings = Field<TravelMapSettings>(Map, "_settings");
         settings.UseDayNightTint = true;
         settings.MapLook = MapLook.Shaded;
-        typeof(TravelMapSettings).GetProperty("ShadowsFollowSun")?.SetValue(settings, false);
         var spawn = data.ComponentPlayer.ComponentBody.Position;
         for (var dz = -1; dz <= 1; dz++)
         {
@@ -245,9 +243,22 @@ public class Lab : ModLoader
         var nextShot = started + 37;
         var shot = 0;
         var wakes = 0;
+
+        // Growing plants and flowing water, stood in for: a block 6 below the ground changes every
+        // 2 s in three chunks on the minimap. The map shows the ground's top, so nothing it draws
+        // changes, but each change has the chunk recorded again (2026-12-09: the patches that
+        // still flashed while the player slept).
+        var hidden = new[] { (24, 24), (-40, 8), (8, -40) }
+            .Select(o => ((int)MathF.Floor(spawn.X) + o.Item1, (int)MathF.Floor(spawn.Z) + o.Item2))
+            .Select(p => (p.Item1, groundTerrain.GetTopHeight(p.Item1, p.Item2) - 6, p.Item2))
+            .ToArray();
+        var subsystemTerrain = GameManager.Project.FindSubsystem<SubsystemTerrain>(true);
+        var nextHidden = started + 3;
+        var hiddenChanges = 0;
         object? lastTexture = null;
         var textureChanges = 0;
         frameLog = [];
+        lock (RecordCountPatch.Counts) RecordCountPatch.Counts.Clear();
         phase = "sleep";
         while (Time.RealTime - started < 50)
         {
@@ -301,6 +312,17 @@ public class Lab : ModLoader
                 nextShot = Time.RealTime + 2;
             }
 
+            if (sleep.IsSleeping && Time.RealTime >= nextHidden && Time.RealTime - started < 33)
+            {
+                nextHidden = Time.RealTime + 2;
+                foreach (var (hx, hy, hz) in hidden)
+                {
+                    subsystemTerrain.ChangeCell(hx, hy, hz, hiddenChanges % 2 == 0 ? 3 : 2);
+                }
+
+                hiddenChanges++;
+            }
+
             // Kept asleep for 35 s (the game wakes a creative player at once in the morning), then awake.
             if (!sleep.IsSleeping && Time.RealTime - started < 35)
             {
@@ -315,6 +337,8 @@ public class Lab : ModLoader
         metrics["sleepLog"] = log;
         metrics["sleepShots"] = shots;
         metrics["sleepWakes"] = wakes;
+        metrics["hiddenChanges"] = hiddenChanges;
+        lock (RecordCountPatch.Counts) metrics["recordResults"] = new Dictionary<string, int>(RecordCountPatch.Counts);
         Check(log.Count > 100, $"logged {log.Count} frames asleep");
     }
 
@@ -473,211 +497,6 @@ public class Lab : ModLoader
         pinnedTime = null;
         metrics["zoomShots"] = shots;
         metrics["center"] = $"{center.X},{center.Y}";
-    }
-
-    // ---- sun: shadows follow the game's sun (docs/plans/2026-12-07-live-sun-plan.md) ----
-
-    static IEnumerable<bool> SunMode()
-    {
-        foreach (var x in EnterWorld(Summer)) yield return x;
-        NoteDataRoot();
-        var settings = Field<TravelMapSettings>(Map, "_settings");
-        settings.ShowCreatureMarkers = false;
-        settings.UseDayNightTint = true;
-        settings.MapLook = MapLook.Shaded;
-        settings.ShadowsFollowSun = true;
-        var spawn = data.ComponentPlayer.ComponentBody.Position;
-        var terrain = GameManager.Project.FindSubsystem<SubsystemTerrain>(true);
-        var sx = (int)MathF.Floor(spawn.X);
-        var sz = (int)MathF.Floor(spawn.Z);
-        int Top(int x, int z) => terrain.Terrain.GetTopHeight(x, z);
-
-        // A 25-block granite pillar, 3 x 3, south-west of the spawn: its shadow should swing round it.
-        for (var dz = 0; dz < 3; dz++)
-        {
-            for (var dx = 0; dx < 3; dx++)
-            {
-                var px = sx + 6 + dx;
-                var pz = sz + 6 + dz;
-                var ground = Top(px, pz);
-                for (var y = ground + 1; y <= ground + 25; y++) terrain.ChangeCell(px, y, pz, 3);
-            }
-        }
-
-        foreach (var x in Seconds(2)) yield return x;
-        frameLog = [];
-        for (var dz = -1; dz <= 1; dz++)
-        {
-            for (var dx = -1; dx <= 1; dx++)
-            {
-                phase = $"explore {dx},{dz}";
-                Teleport(new Vector3(spawn.X + (dx * 64), 120f, spawn.Z + (dz * 64)));
-                foreach (var x in Seconds(4)) yield return x;
-            }
-        }
-
-        Teleport(new Vector3(spawn.X, 120f, spawn.Z));
-        foreach (var x in Seconds(6)) yield return x;
-        metrics["framesWhileExploring"] = Stats(frameLog);
-        frameLog = null;
-        if (FieldOrNull(Map, "_reliefBaker") is { } baker)
-        {
-            var pendingRelief = baker.GetType().GetProperty("PendingCount")!;
-            foreach (var x in Until(() => (int)pendingRelief.GetValue(baker)! == 0, 60, "relief bake idle")) yield return x;
-        }
-
-        var source = (TileStoreMapPixelSource)typeof(TravelMapComponent)
-            .GetProperty("SurfacePixelSource", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(Map)!;
-        var layer = typeof(TileStoreMapPixelSource).GetProperty("LiveLight", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(source)!;
-        var layerType = layer.GetType();
-        int Pending() => (int)layerType.GetProperty("PendingCount")!.GetValue(layer)!;
-        long Baked() => (long)layerType.GetProperty("BakedCount")!.GetValue(layer)!;
-        double BakeSeconds() => (double)layerType.GetProperty("BakeSeconds")!.GetValue(layer)!;
-        object? Failure() => layerType.GetProperty("Failure")!.GetValue(layer);
-
-        var info = GameManager.Project.FindSubsystem<SubsystemGameInfo>(true);
-        var clock = GameManager.Project.FindSubsystem<SubsystemTimeOfDay>(true);
-        info.WorldSettings.TimeOfDayMode = TimeOfDayMode.Changing;
-        var midday = clock.Midday;
-        metrics["midday"] = midday;
-        settings.MiniMapBlocksPerPixel = 0.5f;
-        foreach (var x in Seconds(2)) yield return x;
-
-        // The share of sun drawn around the pillar, averaged over a window on each side of it.
-        double Mean(int x0, int x1, int z0, int z1, out int minimum)
-        {
-            using var session = source.BeginReadSession();
-            var sum = 0.0;
-            var count = 0;
-            minimum = 255;
-            for (var z = z0; z <= z1; z++)
-            {
-                for (var x = x0; x <= x1; x++)
-                {
-                    if (!session.TryGetExploredTerrainPixel(x, z, out var pixel) || !pixel.Relief.IsKnown) continue;
-                    sum += pixel.Relief.Sun;
-                    count++;
-                    minimum = Math.Min(minimum, pixel.Relief.Sun);
-                }
-            }
-
-            return count == 0 ? -1 : Math.Round(sum / count, 1);
-        }
-
-        var sides = new Dictionary<string, Dictionary<string, double>>();
-        foreach (var (offset, label) in new[] { (-0.15f, "morning"), (0f, "noon"), (0.15f, "evening"), (0.5f, "night") })
-        {
-            phase = $"sun {label}";
-            var time = midday + offset;
-            pinnedTime = time - MathF.Floor(time);
-            frameLog = [];
-            var started = Time.RealTime;
-            var baked = Baked();
-            var seconds = BakeSeconds();
-            // Settled once tiles were worked out for this sun and none are left (the textures notice the
-            // new sun at their next version check, a fraction of a second).
-            foreach (var x in Until(() => Baked() > baked && Pending() == 0, 30, $"live light {label}")) yield return x;
-            var settled = Time.RealTime - started;
-            foreach (var x in Seconds(2)) yield return x;
-            var tiles = Baked() - baked;
-            metrics[$"sun_{label}"] = new
-            {
-                light = LiveSun.Current.ToString(),
-                settleSeconds = Math.Round(settled, 2),
-                tiles,
-                msPerTile = tiles == 0 ? -1 : Math.Round((BakeSeconds() - seconds) * 1000.0 / tiles, 3),
-                frames = Stats(frameLog),
-            };
-            frameLog = null;
-            var side = new Dictionary<string, double>
-            {
-                ["west"] = Mean(sx + 11, sx + 22, sz + 4, sz + 12, out var minWest),
-                ["east"] = Mean(sx - 8, sx + 3, sz + 2, sz + 10, out var minEast),
-                ["north"] = Mean(sx + 5, sx + 9, sz + 11, sz + 18, out var minNorth),
-                ["south"] = Mean(sx + 5, sx + 9, sz - 4, sz + 3, out var minSouth),
-            };
-            side["min"] = Math.Min(Math.Min(minWest, minEast), Math.Min(minNorth, minSouth));
-            sides[label] = side;
-            phase = $"sun {label} minimap shot";
-            Shot($"sun_{label}_minimap");
-            yield return true;
-
-            foreach (var zoom in new[] { 0.25f, 1f })
-            {
-                phase = $"sun {label} large {zoom}";
-                var dialog = OpenLargeMap(new Vector2(sx + 7, sz + 7));
-                var mapSettings = FieldOrNull(dialog, "_settings")!;
-                mapSettings.GetType().GetProperty("LargeMapBlocksPerPixel")!.SetValue(mapSettings, zoom);
-                foreach (var x in Seconds(1)) yield return x;
-                dialog.GetType().GetMethod("ResetToWorld")!.Invoke(dialog, [new System.Numerics.Vector2(sx + 7, sz + 7)]);
-                foreach (var x in Seconds(4)) yield return x;
-                foreach (var x in Until(() => Pending() == 0, 60, $"live light {label} large")) yield return x;
-                foreach (var x in Seconds(1.5)) yield return x;
-                var size = Window.Size;
-                SettingsManager.ShowGuiInScreenshots = true;
-                SettingsManager.ShowLogoInScreenshots = false;
-                phase = $"sun {label} large {zoom} shot";
-                if (!Phone) ScreenCaptureManager.Capture(size.X > 0 ? size.X : 1280, size.Y > 0 ? size.Y : 720, $"sun_{label}_large_{zoom:0.00}.png");
-                yield return true;
-                yield return true;
-                phase = $"sun {label} large {zoom} close";
-                CloseLargeMap();
-                foreach (var x in Seconds(1)) yield return x;
-            }
-        }
-
-        metrics["sides"] = sides;
-        Check(Failure() is null, $"live light kept working: {Failure()}");
-        Check(sides["morning"]["west"] < sides["morning"]["east"] - 25, $"morning: the pillar's shadow falls west ({sides["morning"]["west"]} vs {sides["morning"]["east"]})");
-        Check(sides["evening"]["east"] < sides["evening"]["west"] - 25, $"evening: the pillar's shadow falls east ({sides["evening"]["east"]} vs {sides["evening"]["west"]})");
-        Check(sides["noon"]["north"] < sides["noon"]["south"] - 25, $"noon: the pillar's shadow falls north ({sides["noon"]["north"]} vs {sides["noon"]["south"]})");
-        Check(sides["night"]["min"] >= 150, $"night: moon shadows are faint (darkest {sides["night"]["min"]})");
-
-        // What one step of the sun costs with the large map open at one block a pixel: every tile in view
-        // worked out again and repainted.
-        {
-            phase = "step with the large map";
-            var dialog = OpenLargeMap(new Vector2(sx + 7, sz + 7));
-            var mapSettings = FieldOrNull(dialog, "_settings")!;
-            mapSettings.GetType().GetProperty("LargeMapBlocksPerPixel")!.SetValue(mapSettings, 1f);
-            var time = midday - 0.1f;
-            pinnedTime = time;
-            foreach (var x in Seconds(1)) yield return x;
-            dialog.GetType().GetMethod("ResetToWorld")!.Invoke(dialog, [new System.Numerics.Vector2(sx + 7, sz + 7)]);
-            foreach (var x in Seconds(4)) yield return x;
-            foreach (var x in Until(() => Pending() == 0, 60, "live light before the step")) yield return x;
-            foreach (var x in Seconds(3)) yield return x;
-            var surface = Field<MapSurfaceWidget>(dialog, "_surface");
-            var modelField = typeof(MapSurfaceWidget).GetField("_terrainTextureModel", BindingFlags.Instance | BindingFlags.NonPublic)!;
-            int Dirty() => modelField.GetValue(surface) is { } m ? (int)m.GetType().GetProperty("DirtyCellCount", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(m)! : -1;
-            frameLog = [];
-            var baked = Baked();
-            var seconds = BakeSeconds();
-            pinnedTime = time + (1f / 60f);
-            var started = Time.RealTime;
-            foreach (var x in Seconds(0.6)) yield return x;
-            while (Time.RealTime - started < 30 && !(Pending() == 0 && Dirty() == 0 && Time.RealTime - started > 1.0)) yield return true;
-            var tiles = Baked() - baked;
-            metrics["stepWithLargeMap"] = new
-            {
-                seconds = Math.Round(Time.RealTime - started, 2),
-                tiles,
-                msPerTile = tiles == 0 ? -1 : Math.Round((BakeSeconds() - seconds) * 1000.0 / tiles, 3),
-                dirtyLeft = Dirty(),
-                frames = Stats(frameLog),
-            };
-            frameLog = null;
-            CloseLargeMap();
-            foreach (var x in Seconds(1)) yield return x;
-        }
-
-        // And with the setting off: the fixed north-west sun, as before.
-        settings.ShadowsFollowSun = false;
-        pinnedTime = midday;
-        foreach (var x in Seconds(3)) yield return x;
-        Check(!LiveSun.Current.Live, "setting off: the fixed sun");
-        Shot("sun_off_minimap");
-        metrics["spawn"] = $"{spawn.X:0},{spawn.Y:0},{spawn.Z:0}";
     }
 
     // ---- settings: the 2.9.1 settings batch (Diorama-style settings), pictures, checks and frame costs ----
@@ -2596,6 +2415,19 @@ public static class KeepCursorFree { public static void Prefix() => Engine.Input
 [HarmonyPatch(typeof(Engine.Input.Mouse), "AfterFrame")]
 public static class KeepCursorFreeAfter { public static void Prefix() => Engine.Input.Mouse.IsMouseVisible = true; }
 #endif
+
+/// <summary>Counts the recorder's answers (sleep mode: chunks recorded again, changed or as they were).</summary>
+[HarmonyPatch(typeof(SurvivalcraftTravelMap.Map.ExplorationRecorder), "RecordChunk")]
+static class RecordCountPatch
+{
+    public static readonly Dictionary<string, int> Counts = new();
+
+    static void Postfix(object __result)
+    {
+        var key = __result?.ToString() ?? "null";
+        lock (Counts) Counts[key] = Counts.GetValueOrDefault(key) + 1;
+    }
+}
 
 // data:/ is %LOCALAPPDATA%/Survivalcraft, shared with the user's own games: the travel map keeps its settings and every
 // world's map there. Point it at a folder inside the isolated runtime instead (run_isolated.py clears it per run, except

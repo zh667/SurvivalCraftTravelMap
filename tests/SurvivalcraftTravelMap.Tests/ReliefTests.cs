@@ -403,4 +403,77 @@ public sealed class ProvisionalReliefTests
         Assert.False(calculator.Complete);
         Assert.All(sky, value => Assert.Equal(byte.MaxValue, value));
     }
+
+    // 2026-12-09: a chunk recorded again while the player slept (grass and water ticking over)
+    // showed with no shadow or torch light until the baker caught up: a square flashing light.
+    private static (MapRelief[] Relief, Rgba32[] Colors, byte[] Shades, byte[] Seasons) Chunk(byte sun, byte sky, byte glow, int height = 64)
+    {
+        var relief = Enumerable.Repeat(new MapRelief(MapRelief.EncodeHeight(height), sun, sky, 0, glow, 2), Size * Size).ToArray();
+        return (relief, Enumerable.Repeat(new Rgba32(60, 120, 40, 255), Size * Size).ToArray(), new byte[Size * Size], new byte[Size * Size]);
+    }
+
+    private static void Record(MapTile tile, (MapRelief[] Relief, Rgba32[] Colors, byte[] Shades, byte[] Seasons) chunk, bool complete, out bool changed) =>
+        changed = tile.SetRegion(0, 0, Size, Size, chunk.Colors, chunk.Shades, chunk.Seasons, chunk.Relief, reliefComplete: complete);
+
+    [Fact]
+    public void A_chunk_recorded_again_unchanged_keeps_its_light_and_its_version()
+    {
+        var tile = new MapTile(0, 0);
+        Record(tile, Chunk(255, 255, 0), complete: false, out var first);
+        Assert.True(first);
+        Assert.True(tile.IsChunkReliefProvisional(0, 0));
+
+        // The baker works the light out.
+        Record(tile, Chunk(90, 140, 12), complete: true, out _);
+        Assert.False(tile.IsChunkReliefProvisional(0, 0));
+        var version = tile.Version;
+
+        // Sampled again with placeholder light, nothing else different: nothing happens.
+        Record(tile, Chunk(255, 255, 0), complete: false, out var again);
+        Assert.False(again);
+        Assert.Equal(version, tile.Version);
+        Assert.False(tile.IsChunkReliefProvisional(0, 0));
+        Assert.True(tile.TryGetTerrainPixel(3, 4, out var pixel));
+        Assert.Equal((90, 140, 12), (pixel.Relief.Sun, pixel.Relief.Sky, pixel.Relief.Glow));
+    }
+
+    [Fact]
+    public void A_changed_chunk_keeps_its_last_light_until_baked_again()
+    {
+        var tile = new MapTile(0, 0);
+        Record(tile, Chunk(255, 255, 0), complete: false, out _);
+        Record(tile, Chunk(90, 140, 12), complete: true, out _);
+        var version = tile.Version;
+
+        // A block was built: the height changed, the light is a placeholder again.
+        Record(tile, Chunk(255, 255, 0, height: 66), complete: false, out var changed);
+        Assert.True(changed);
+        Assert.True(tile.Version > version);
+        Assert.True(tile.IsChunkReliefProvisional(0, 0));
+        Assert.True(tile.TryGetTerrainPixel(3, 4, out var pixel));
+        Assert.Equal(66, pixel.Relief.Height);
+        Assert.Equal((90, 140, 12), (pixel.Relief.Sun, pixel.Relief.Sky, pixel.Relief.Glow));
+    }
+
+    [Fact]
+    public void A_chunk_never_recorded_takes_the_placeholder_light()
+    {
+        var tile = new MapTile(0, 0);
+        Record(tile, Chunk(255, 255, 0), complete: false, out var changed);
+        Assert.True(changed);
+        Assert.True(tile.TryGetTerrainPixel(3, 4, out var pixel));
+        Assert.Equal((255, 255, 0), (pixel.Relief.Sun, pixel.Relief.Sky, pixel.Relief.Glow));
+    }
+
+    [Fact]
+    public void A_finished_record_always_counts_even_when_unchanged()
+    {
+        var tile = new MapTile(0, 0);
+        Record(tile, Chunk(90, 140, 12), complete: true, out _);
+        var version = tile.Version;
+        Record(tile, Chunk(90, 140, 12), complete: true, out var changed);
+        Assert.True(changed);
+        Assert.True(tile.Version > version);
+    }
+
 }

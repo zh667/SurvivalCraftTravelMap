@@ -592,9 +592,15 @@ public sealed class ExplorationTileStore
             }
 
             entry.PinCount++;
+            var wasDirty = entry.IsDirty;
             SetDirty(entry);
+            var generation = entry.Generation;
             TrimCleanEntries();
-            lease = new MutationLease(entry.Tile, () => CompleteMutation(key, entry));
+            MutationLease? created = null;
+            created = new MutationLease(
+                entry.Tile,
+                () => CompleteMutation(key, entry, created!.Unchanged, wasDirty, generation));
+            lease = created;
             return TileMutationAdmission.Acquired;
         }
     }
@@ -821,10 +827,24 @@ public sealed class ExplorationTileStore
         Touch(entry);
     }
 
-    private void CompleteMutation(TileKey key, CacheEntry entry)
+    private void CompleteMutation(TileKey key, CacheEntry entry, bool unchanged, bool wasDirty, long generation)
     {
         lock (_sync)
         {
+            if (unchanged)
+            {
+                // Nothing was written: the map need not be drawn again, nor the tile saved again,
+                // unless something else changed it meanwhile.
+                if (!wasDirty && entry.Generation == generation)
+                {
+                    entry.IsDirty = false;
+                }
+
+                entry.PinCount--;
+                TrimCleanEntries();
+                return;
+            }
+
             SetDirty(entry);
             AddKnownTile(key);
             _mutationVersion++;
@@ -916,6 +936,9 @@ public sealed class ExplorationTileStore
         }
 
         public MapTile Tile { get; }
+
+        /// <summary>Set when the holder found nothing to change (<see cref="MapTile.SetRegion"/> returned false).</summary>
+        public bool Unchanged { get; set; }
 
         public void Dispose()
         {

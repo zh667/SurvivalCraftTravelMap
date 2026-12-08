@@ -43,7 +43,7 @@ internal sealed class MapDetailPainter
     private const int Unknown = int.MinValue;
     private const float RayStep = 0.25f;
 
-    // The light of the fill in progress (LiveSun.Current: the game's sun, or the fixed north-west one).
+    // The map's fixed sun (MapLight.Fixed), toward +X / +Z.
     private float _sunDx;
     private float _sunDz;
     private float _sunRise;
@@ -102,7 +102,7 @@ internal sealed class MapDetailPainter
     {
         // The core and its ring are read whole; the reach toward the light only when some block in
         // the core has a shadow edge to draw.
-        var light = LiveSun.Current;
+        var light = MapLight.Fixed;
         _sunDx = light.Dx;
         _sunDz = light.Dz;
         _sunRise = light.Rise;
@@ -261,7 +261,7 @@ internal sealed class MapDetailPainter
         int targetStart,
         int stride)
     {
-        var light = LiveSun.Current;
+        var light = MapLight.Fixed;
         _sunDx = light.Dx;
         _sunDz = light.Dz;
         _coreX = _sunDx < 0f ? Reach : Ring;

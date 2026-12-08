@@ -356,15 +356,6 @@ internal sealed class MiniMapTerrainTextureModel
     private MapSeason _fillSeason;
     private float _fillDetail = 1f;
 
-    // The sun far-out fills light slopes by (null: the recorded light), and the one painted with.
-    private MapLight? _fillLight;
-    private int _paintedLightKey = int.MinValue;
-
-    /// <summary>Texel shift past which the live light layer is not worked out (2 blocks a texel).</summary>
-    private const int LiveLightShiftReach = 1;
-    private float[] _fillHeights = [];
-    private MapTerrainPixel[] _fillPixels = [];
-    private bool[] _fillFound = [];
 
     // The look the painted cells were painted for, and the paint fills use.
     private MapLook _paintedLook = MapLook.Flat;
@@ -588,25 +579,6 @@ internal sealed class MiniMapTerrainTextureModel
         }
 
         _fillSeason = _season;
-
-        // Zoomed out past the live light's reach (see TravelMapRenderModel.LiveLightMaximumStride),
-        // slopes are lit by the sun of the moment from the texels' average heights (FillCell), and
-        // repainted when it moves a step. Closer in, the live light layer's tile versions do that.
-        var liveLight = LiveSun.Current;
-        _fillLight = Painter == MapShading.Paint
-            && liveLight.Live
-            && source is ILiveLitMapSource { IsLiveLit: true }
-                ? liveLight
-                : null;
-        var lightKey = _fillLight?.Key ?? int.MinValue;
-        if (lightKey != _paintedLightKey)
-        {
-            _paintedLightKey = lightKey;
-            if (_texelShift > LiveLightShiftReach)
-            {
-                MarkPaintedCellsForRepaint();
-            }
-        }
 
         // Switching between the flat and the oblique layout moves every texel: start over.
         var oblique = ObliqueSource();
@@ -1657,12 +1629,6 @@ internal sealed class MiniMapTerrainTextureModel
             return;
         }
 
-        if (worldInRange && aggregate is not null && _fillLight is { } light && _texelShift > LiveLightShiftReach && !_oblique)
-        {
-            FillCellLitFromAverages(aggregate, light, paint, texelBlocks, cellWorldX, cellWorldZ, startTexelX, startTexelZ);
-            return;
-        }
-
         for (var z = 0; z < _cellTexels; z++)
         {
             var rowIndex = ((startTexelZ + z) * size) + startTexelX;
@@ -1699,11 +1665,10 @@ internal sealed class MiniMapTerrainTextureModel
 
     /// <summary>
     /// Whether texels of a block or more come from <see cref="PaintedTileCache"/>: the terrain painter
-    /// (not the glow layer), from above, with the recorded light. The live sun lights far texels
-    /// from their average heights instead (<see cref="FillCellLitFromAverages"/>).
+    /// (not the glow layer), from above.
     /// </summary>
     private bool UsesPaintedTiles =>
-        _options.PaintedTileBudgetBytes > 0 && Painter == MapShading.Paint && _fillLight is null && !_oblique && _texelShift >= 0;
+        _options.PaintedTileBudgetBytes > 0 && Painter == MapShading.Paint && !_oblique && _texelShift >= 0;
 
     /// <summary>
     /// Paints a cell from its tiles' painted levels: a texel of 2^s blocks is level s of its tile,
@@ -1796,96 +1761,6 @@ internal sealed class MiniMapTerrainTextureModel
     internal int PaintedTileCount => _paintedTiles?.Count ?? 0;
 
     internal int PaintedTilePaints => _paintedTiles?.PaintCount ?? 0;
-
-    /// <summary>
-    /// Paints a far-out cell under the live sun: each texel's slope shade is worked out from the
-    /// average heights of it and the texels around it, for the sun of the moment, instead of
-    /// averaging the slope shades recorded for the fixed sun (which would turn the slopes back to
-    /// the north-west as soon as the map was zoomed out). Shadows stay the recorded ones, faded
-    /// by the sun's strength: a texel this size averages them anyway. One read per texel and a
-    /// ring around the cell, so it costs a little more than an ordinary fill.
-    /// </summary>
-    private void FillCellLitFromAverages(
-        IExploredMapAggregateReadSession aggregate,
-        MapLight light,
-        in MapPaint paint,
-        int texelBlocks,
-        long cellWorldX,
-        long cellWorldZ,
-        int startTexelX,
-        int startTexelZ)
-    {
-        var n = _cellTexels;
-        var side = n + 2;
-        if (_fillHeights.Length < side * side)
-        {
-            _fillHeights = new float[side * side];
-            _fillPixels = new MapTerrainPixel[n * n];
-            _fillFound = new bool[n * n];
-        }
-
-        for (var z = 0; z < side; z++)
-        {
-            var worldZ = cellWorldZ + ((long)(z - 1) * texelBlocks);
-            for (var x = 0; x < side; x++)
-            {
-                var worldX = cellWorldX + ((long)(x - 1) * texelBlocks);
-                var inner = x >= 1 && x <= n && z >= 1 && z <= n;
-                var pixel = default(MapTerrainPixel);
-                var found = worldX >= int.MinValue && worldZ >= int.MinValue
-                    && worldX + texelBlocks <= int.MaxValue && worldZ + texelBlocks <= int.MaxValue
-                    && aggregate.TryGetExploredTerrainRegion((int)worldX, (int)worldZ, texelBlocks, texelBlocks, out pixel);
-                if (!found)
-                {
-                    pixel = default;
-                }
-
-                _fillHeights[(z * side) + x] = found && pixel.Relief.IsKnown ? pixel.Relief.Height : float.NaN;
-                if (inner)
-                {
-                    _fillPixels[((z - 1) * n) + (x - 1)] = pixel;
-                    _fillFound[((z - 1) * n) + (x - 1)] = found;
-                }
-            }
-        }
-
-        var (lightX, lightY, lightZ) = light.Vector;
-        var strength = Math.Clamp(light.Strength, 0f, 1f);
-        var size = _textureSize;
-        for (var z = 0; z < n; z++)
-        {
-            var rowIndex = ((startTexelZ + z) * size) + startTexelX;
-            for (var x = 0; x < n; x++)
-            {
-                var pixel = _fillPixels[(z * n) + x];
-                if (!_fillFound[(z * n) + x])
-                {
-                    _pixels[rowIndex + x] = default;
-                    continue;
-                }
-
-                var center = _fillHeights[((z + 1) * side) + x + 1];
-                if (!float.IsNaN(center))
-                {
-                    float At(int dx, int dz)
-                    {
-                        var h = _fillHeights[((z + 1 + dz) * side) + x + 1 + dx];
-                        return float.IsNaN(h) ? center : h;
-                    }
-
-                    var gradientX = (At(1, 0) - At(-1, 0)) / (2f * texelBlocks);
-                    var gradientZ = (At(0, 1) - At(0, -1)) / (2f * texelBlocks);
-                    var slope = TerrainHeightShading.CalculateSlope(gradientX, gradientZ, lightX, lightY, lightZ);
-                    pixel = pixel with { HeightShade = MapTileSnapshot.ContrastShade(slope, strength) };
-                }
-
-                _pixels[rowIndex + x] = Painter(
-                    pixel,
-                    SeasonalTerrainColor.Resolve(pixel.Color, pixel.Season, _fillSeason),
-                    paint);
-            }
-        }
-    }
 
     /// <summary>
     /// Paints a cell from one point sample per <see cref="CoarseFactor"/> square of texels. Point

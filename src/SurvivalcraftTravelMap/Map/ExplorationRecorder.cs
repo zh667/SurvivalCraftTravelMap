@@ -7,6 +7,9 @@ public enum ExplorationRecordResult
     Recorded,
     NotReady,
     Pressure,
+
+    /// <summary>Sampled again and found exactly as stored: nothing written, nothing to work out again.</summary>
+    Unchanged,
 }
 
 public sealed class ExplorationRecorder(
@@ -89,9 +92,10 @@ public sealed class ExplorationRecorder(
 
         var admittedLease = lease
             ?? throw new InvalidOperationException("Mutation admission returned no lease.");
+        bool changed;
         using (admittedLease)
         {
-            admittedLease.Tile.SetRegion(
+            changed = admittedLease.Tile.SetRegion(
                 coordinate.LocalX,
                 coordinate.LocalZ,
                 TerrainChunkCoordinate.Size,
@@ -101,8 +105,9 @@ public sealed class ExplorationRecorder(
                 seasons,
                 relief,
                 reliefComplete: false);
+            admittedLease.Unchanged = !changed;
         }
 
-        return ExplorationRecordResult.Recorded;
+        return changed ? ExplorationRecordResult.Recorded : ExplorationRecordResult.Unchanged;
     }
 }

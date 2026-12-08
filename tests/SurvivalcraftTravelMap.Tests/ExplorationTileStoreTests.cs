@@ -102,6 +102,42 @@ public sealed class ExplorationTileStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task A_lease_that_changed_nothing_neither_redraws_nor_saves_the_tile()
+    {
+        var store = new ExplorationTileStore(_directory, capacity: 4);
+        using (var lease = store.AcquireMutation(0, 0))
+        {
+            lease.Tile.SetPixel(1, 1, new Rgba32(10, 20, 30, 255));
+        }
+
+        await store.FlushAsync(TestContext.Current.CancellationToken);
+        var version = store.GetTileMutationVersion(0, 0);
+        var all = store.MutationVersion;
+
+        using (var lease = store.AcquireMutation(0, 0))
+        {
+            lease.Unchanged = true;
+        }
+
+        Assert.Equal(version, store.GetTileMutationVersion(0, 0));
+        Assert.Equal(all, store.MutationVersion);
+        Assert.Equal(0, store.Diagnostics.DirtyTileCount);
+
+        // A tile already waiting to be saved stays waiting.
+        using (var lease = store.AcquireMutation(1, 0))
+        {
+            lease.Tile.SetPixel(1, 1, new Rgba32(10, 20, 30, 255));
+        }
+
+        using (var lease = store.AcquireMutation(1, 0))
+        {
+            lease.Unchanged = true;
+        }
+
+        Assert.Equal(1, store.Diagnostics.DirtyTileCount);
+    }
+
+    [Fact]
     public async Task Mutation_lease_dispose_is_idempotent_and_publishes_the_completed_write()
     {
         var store = new ExplorationTileStore(_directory, capacity: 1);

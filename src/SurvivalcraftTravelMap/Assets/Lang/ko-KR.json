@@ -35,7 +35,6 @@
     "mapLookOblique": "입체",
     "useTextureGrain": "확대 시 블록 텍스처 질감 표시",
     "mapLighting": "조명 (그림자, 모서리와 단차 음영)",
-    "shadowsFollowSun": "그림자가 해를 따라감 (아침저녁 방향이 다르고 밤에는 옅음)",
     "sectionMiniMap": "미니맵 (N 또는 길게 눌러 확대)",
     "miniMapOpacity": "불투명도 %",
     "mapTextScale": "글자 크기",

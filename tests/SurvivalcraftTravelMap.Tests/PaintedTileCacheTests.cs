@@ -56,7 +56,6 @@ public sealed class PaintedTileCacheTests
     [InlineData(2)]
     public void A_block_mean_is_the_detailed_blocks_average(int n)
     {
-        LiveSun.Current = MapLight.Fixed;
         const int blocks = 24;
         var detailed = PaintDetailed(Hilly, blocks, n);
         var means = new Rgba32[blocks * blocks];
@@ -105,7 +104,6 @@ public sealed class PaintedTileCacheTests
     [Fact]
     public void Each_level_halves_the_one_before()
     {
-        LiveSun.Current = MapLight.Fixed;
         var cache = new PaintedTileCache(1L << 20);
         using var session = new Session(Hilly);
         var level0 = cache.Get(session, 0, 0, 1, Key, 0)!;
@@ -124,7 +122,6 @@ public sealed class PaintedTileCacheTests
     [Fact]
     public void A_tile_is_painted_again_only_when_it_or_the_paint_changes()
     {
-        LiveSun.Current = MapLight.Fixed;
         var cache = new PaintedTileCache(1L << 20);
         using var session = new Session(Hilly);
         cache.Get(session, 2, 3, 7, Key, 1);
@@ -147,7 +144,6 @@ public sealed class PaintedTileCacheTests
     [Fact]
     public void Unexplored_tiles_are_empty_and_the_budget_drops_the_least_recent()
     {
-        LiveSun.Current = MapLight.Fixed;
         using (var nothing = new Session((_, _) => null))
         {
             Assert.Null(new PaintedTileCache(1L << 20).Get(nothing, 0, 0, 1, Key, 0));
@@ -171,7 +167,6 @@ public sealed class PaintedTileCacheTests
     [Fact]
     public void Zooming_out_shows_the_same_picture_made_smaller()
     {
-        LiveSun.Current = MapLight.Fixed;
         var source = new TerrainSource(Hilly);
         var model = new MiniMapTerrainTextureModel(MiniMapTerrainTextureOptions.ForLargeMap(LargeMapDetail.Standard, phone: false))
         {
