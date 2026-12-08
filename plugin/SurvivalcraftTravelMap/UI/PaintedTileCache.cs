@@ -11,8 +11,8 @@ namespace SurvivalcraftTravelMap.UI;
 /// so zooming out shows the same picture made smaller rather than one painted again from averaged
 /// heights and colours, whose shading came out flatter and lighter at some zooms than at others.
 /// <para>
-/// Unexplored texels are transparent and count for nothing in an average, so a tile half explored
-/// fades out at its edge as it shrinks rather than darkening. A tile is painted again when its
+/// Unexplored texels are transparent (premultiplied zero), so a tile half explored fades out at its
+/// edge as it shrinks, as a mipmap of the drawn texture would. A tile is painted again when its
 /// mutation version or the paint changes. Kept within a byte budget, least recently used first.
 /// Not thread-safe: each terrain texture has its own, used by one fill at a time.
 /// </para>
@@ -149,37 +149,23 @@ internal sealed class PaintedTileCache
         return entry;
     }
 
-    /// <summary>Averages 2 x 2 texels into one, weighted by how opaque each is (Diorama's Mipmaps).</summary>
+    /// <summary>Averages 2 x 2 texels into one (see <see cref="TextureMips.Halve"/>).</summary>
     internal static Rgba32[] Halve(Rgba32[] source, int side)
     {
         var half = side / 2;
         var target = new Rgba32[half * half];
-        for (var z = 0; z < half; z++)
-        {
-            for (var x = 0; x < half; x++)
-            {
-                var i = (z * 2 * side) + (x * 2);
-                target[(z * half) + x] = Average(source[i], source[i + 1], source[i + side], source[i + side + 1]);
-            }
-        }
-
+        TextureMips.Halve(source, side, side, target, half, half);
         return target;
     }
 
-    /// <summary>Alpha-weighted average of four texels; transparent when all four are.</summary>
-    internal static Rgba32 Average(Rgba32 a, Rgba32 b, Rgba32 c, Rgba32 d)
-    {
-        var alpha = a.A + b.A + c.A + d.A;
-        if (alpha == 0)
-        {
-            return default;
-        }
-
-        var half = alpha / 2;
-        return new Rgba32(
-            (byte)(((a.R * a.A) + (b.R * b.A) + (c.R * c.A) + (d.R * d.A) + half) / alpha),
-            (byte)(((a.G * a.A) + (b.G * b.A) + (c.G * c.A) + (d.G * d.A) + half) / alpha),
-            (byte)(((a.B * a.A) + (b.B * b.A) + (c.B * c.A) + (d.B * d.A) + half) / alpha),
-            (byte)((alpha + 2) / 4));
-    }
+    /// <summary>
+    /// The plain average of four texels, rounded to nearest. The terrain is premultiplied (drawn
+    /// with One, InverseSourceAlpha; unexplored texels are all zero), so an explored edge simply
+    /// fades with its share of explored texels, neither lighter nor darker.
+    /// </summary>
+    internal static Rgba32 Average(Rgba32 a, Rgba32 b, Rgba32 c, Rgba32 d) => new(
+        (byte)((a.R + b.R + c.R + d.R + 2) / 4),
+        (byte)((a.G + b.G + c.G + d.G + 2) / 4),
+        (byte)((a.B + b.B + c.B + d.B + 2) / 4),
+        (byte)((a.A + b.A + c.A + d.A + 2) / 4));
 }

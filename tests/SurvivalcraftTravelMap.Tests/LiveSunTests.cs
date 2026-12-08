@@ -235,7 +235,7 @@ public sealed class LiveSunTests
     }
 
     [Theory]
-    [InlineData(1.6f, 2)]
+    [InlineData(2.4f, 2)]
     [InlineData(8f, 8)]
     public void The_large_map_shows_the_sun_of_the_moment_at_every_zoom(float blocksPerPixel, int texelBlocks)
     {

@@ -93,6 +93,7 @@ def main():
     ap.add_argument("--mode", default="look")
     ap.add_argument("--limit", type=int, default=1500)
     ap.add_argument("--package", default=str(ROOT / "pkg" / "SurvivalcraftTravelMap.scmod"))
+    ap.add_argument("--cap", type=float, help="texel cap override (screen pixels a texel), for zoom comparisons")
     a = ap.parse_args()
 
     print("state", adb("get-state"))
@@ -123,7 +124,7 @@ def main():
         adb("push", str(package), f"{GAME}/Mods/{package.name}", timeout=300)
         adb("push", str(lab), f"{GAME}/Mods/TravelMapLab.scmod", timeout=120)
         sh(f"rm -rf '{LAB}' && mkdir -p '{LAB}'")
-        sh(f"echo {a.mode} > '{LAB}/lab-mode.txt' && echo {info['Version']} > '{LAB}/lab-package-version.txt'")
+        sh(f"echo '{a.mode}{f' cap={a.cap}' if a.cap else ''}' > '{LAB}/lab-mode.txt' && echo {info['Version']} > '{LAB}/lab-package-version.txt'")
         print("mods on phone", sh(f"ls -la '{GAME}/Mods'"))
         sh(f"monkey -p {PACKAGE} -c android.intent.category.LAUNCHER 1")
         started = time.time()

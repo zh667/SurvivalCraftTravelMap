@@ -56,8 +56,15 @@ internal sealed record MiniMapTerrainTextureOptions
         ResetRefillTimeBudgetSeconds = 0.008,
     };
 
-    /// <summary>The most screen pixels one texel may cover on a computer: never visibly blocky.</summary>
-    public const float ComputerMaxScreenPixelsPerTexel = 1.41f;
+    /// <summary>
+    /// The most screen pixels one texel may cover on a computer: one, as Diorama picks its level
+    /// (at least a texel a screen pixel), so the map is never magnified while zoomed out and the
+    /// mipmaps (<see cref="TextureMips"/>) blend one texel size into the next without a jump. It
+    /// was 1.41: a texel switching from 0.7 to 1.41 screen pixels went from sharp to soft, and the
+    /// map's contrast with it by up to 45% (isolated lab, 2026-12-08). Past the texel budget (a
+    /// large screen at the standard tier) the cap grows, as ever.
+    /// </summary>
+    public const float ComputerMaxScreenPixelsPerTexel = 1f;
 
     /// <summary>
     /// The same on a phone: about half the texels, and so half the memory (the buffer is kept twice
@@ -67,7 +74,10 @@ internal sealed record MiniMapTerrainTextureOptions
     public const float PhoneMaxScreenPixelsPerTexel = 2f;
 
     public static float ScreenPixelsPerTexelCap(bool phone) =>
-        phone ? PhoneMaxScreenPixelsPerTexel : ComputerMaxScreenPixelsPerTexel;
+        ScreenPixelsPerTexelCapOverride ?? (phone ? PhoneMaxScreenPixelsPerTexel : ComputerMaxScreenPixelsPerTexel);
+
+    /// <summary>Set by the isolated lab (by reflection) to compare caps; null in the game.</summary>
+    internal static float? ScreenPixelsPerTexelCapOverride { get; set; }
 
     /// <summary>
     /// Sizing for the full-screen large map. The buffer is deliberately much larger than the mini
@@ -1736,14 +1746,16 @@ internal sealed class MiniMapTerrainTextureModel
             return;
         }
 
-        // A texel spans span x span tiles: average their single texels, as the levels themselves do.
+        // A texel spans span x span tiles: average their single texels (premultiplied, an
+        // unexplored tile counting as zero), as the levels themselves do.
         var span = 1 << (shift - PaintedTileCache.TopLevel);
+        var count = span * span;
         for (var z = 0; z < n; z++)
         {
             var row = ((startTexelZ + z) * size) + startTexelX;
             for (var x = 0; x < n; x++)
             {
-                long r = 0, g = 0, b = 0, a = 0;
+                int r = 0, g = 0, b = 0, a = 0;
                 for (var dz = 0; dz < span; dz++)
                 {
                     for (var dx = 0; dx < span; dx++)
@@ -1751,17 +1763,16 @@ internal sealed class MiniMapTerrainTextureModel
                         if (PaintedTile(session, tileX0 + (x * span) + dx, tileZ0 + (z * span) + dz, key, PaintedTileCache.TopLevel) is { } top)
                         {
                             var texel = top[0];
-                            r += texel.R * texel.A;
-                            g += texel.G * texel.A;
-                            b += texel.B * texel.A;
+                            r += texel.R;
+                            g += texel.G;
+                            b += texel.B;
                             a += texel.A;
                         }
                     }
                 }
 
-                _pixels[row + x] = a == 0
-                    ? default
-                    : new Rgba32((byte)(r / a), (byte)(g / a), (byte)(b / a), (byte)(a / (span * span)));
+                var half = count / 2;
+                _pixels[row + x] = new Rgba32((byte)((r + half) / count), (byte)((g + half) / count), (byte)((b + half) / count), (byte)((a + half) / count));
             }
         }
     }

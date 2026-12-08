@@ -763,7 +763,7 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
         if (_terrainTexture is null || _terrainTexture.Width != textureSize || _terrainTexture.Height != textureHeight)
         {
             _terrainTexture?.Dispose();
-            _terrainTexture = new Texture2D(textureSize, textureHeight, 1, ColorFormat.Rgba8888);
+            _terrainTexture = new Texture2D(textureSize, textureHeight, TextureMips.FullChain, ColorFormat.Rgba8888);
             _ownsGraphicsResources = true;
             if (_deviceResetHandler is null)
             {
@@ -780,7 +780,15 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
 
         if (uploadRequired)
         {
-            UploadTerrainTexturePixels(_terrainTexture, _terrainTextureModel.Pixels);
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
+            UploadTerrainTexturePixels(_terrainTexture, _terrainTextureModel.Pixels, 0);
+            var mips = _terrainMips.Build(_terrainTextureModel.Pixels, textureSize, textureHeight);
+            for (var level = 0; level < mips.Count && level + 1 < _terrainTexture.MipLevelsCount; level++)
+            {
+                UploadTerrainTexturePixels(_terrainTexture, mips[level], level + 1);
+            }
+
+            LastTerrainUploadMilliseconds = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         }
 
         // Draw background and terrain immediately (background flush first, terrain flush second)
@@ -903,7 +911,7 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
 
         if (uploadRequired)
         {
-            UploadTerrainTexturePixels(_glowTexture, _glowTextureModel.Pixels);
+            UploadTerrainTexturePixels(_glowTexture, _glowTextureModel.Pixels, 0);
         }
 
         var triangles = MiniMapTerrainTextureQuad.BuildTriangles(
@@ -950,8 +958,14 @@ public class MapSurfaceWidget : Widget, ITravelMapRenderSink
     // Netmod engine: the generic array overload marshals correctly (GCHandle + glTexImage2D).
     // The plugin (SCAPI) edition overrides this call site — its engine's array overload passes the
     // pointer variable's own address to GL, so it must use the unsafe pointer overload instead.
-    private static void UploadTerrainTexturePixels(Texture2D texture, Rgba32[] pixels) =>
-        texture.SetData(0, pixels);
+    private static void UploadTerrainTexturePixels(Texture2D texture, Rgba32[] pixels, int mipLevel) =>
+        texture.SetData(mipLevel, pixels);
+
+    /// <summary>The terrain texture's smaller copies, so a zoomed-out map samples trilinearly (see <see cref="TextureMips"/>).</summary>
+    private readonly TextureMips _terrainMips = new();
+
+    /// <summary>How long the last terrain upload took, mipmaps included (the lab reads it).</summary>
+    internal double LastTerrainUploadMilliseconds { get; private set; }
 
     /// <summary>Screen pixels per map-surface unit: the widget's scale on screen.</summary>
     private float ScreenPixelsPerUnit()

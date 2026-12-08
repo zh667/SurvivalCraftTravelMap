@@ -182,6 +182,7 @@ def main():
     ap.add_argument('--source', choices=SOURCES, default='1.9.3.1')
     ap.add_argument('--package')
     ap.add_argument('--label', default='')
+    ap.add_argument('--cap', type=float, help='texel cap override (screen pixels a texel), for zoom comparisons')
     ap.add_argument('--extra', nargs='*', default=[])
     ap.add_argument('--limit', type=int, default=900)
     a = ap.parse_args()
@@ -252,7 +253,7 @@ def main():
     with zipfile.ZipFile(mods / ('TravelMapLab.netmod' if net else 'TravelMapLab.scmod'), 'w') as z:
         z.write(build / 'out' / 'TravelMapLab.dll', 'TravelMapLab.dll')
         z.writestr('modinfo.json', json.dumps(lab_info))
-    (runtime / 'lab-mode.txt').write_text(a.mode, encoding='ascii')
+    (runtime / 'lab-mode.txt').write_text(a.mode + (f' cap={a.cap}' if a.cap else ''), encoding='ascii')
     (runtime / 'lab-package-version.txt').write_text(info['Version'], encoding='ascii')
     worlds = runtime / 'doc' / 'Worlds'
     assert ROOT in worlds.parents

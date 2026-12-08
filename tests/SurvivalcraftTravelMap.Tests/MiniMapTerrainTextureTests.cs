@@ -371,11 +371,14 @@ public sealed class MiniMapTerrainTextureTests
     }
 
     [Theory]
-    [InlineData(1f, 1_280f, 700f)]
-    [InlineData(1.29f, 1_190f, 600f)]
-    [InlineData(2f, 960f, 520f)]
-    [InlineData(3f, 850f, 380f)]
-    public void Zooming_the_large_map_never_shows_a_texel_bigger_than_1_41_screen_pixels(float scale, float width, float height)
+    [InlineData(1f, 1_280f, 700f, 1f)]
+    [InlineData(1.29f, 1_190f, 600f, 1f)]
+    [InlineData(2f, 960f, 520f, 1f)]
+
+    // 2550 x 1140 screen pixels are past the High tier's texel budget at a texel a pixel: the
+    // texels grow instead (A_screen_too_big_for_the_tier_gets_bigger_texels_not_a_bigger_buffer).
+    [InlineData(3f, 850f, 380f, 1.41f)]
+    public void Zooming_the_large_map_never_shows_a_texel_bigger_than_a_screen_pixel(float scale, float width, float height, float cap)
     {
         // The map used to step between 1.3 and 2.6 screen pixels a texel as it was zoomed, sharp at
         // some zooms and blocky at others (isolated zoom run, 2026-12-07); the reference map keeps
@@ -398,7 +401,9 @@ public sealed class MiniMapTerrainTextureTests
             var perTexel = model.ScreenPixelsPerTexel(bpp);
             if (model.TexelsPerBlock < MiniMapTerrainTextureModel.MaxDetailTexelsPerBlock)
             {
-                Assert.InRange(perTexel, 0.7f, 1.41f);
+                // At most a screen pixel, so a zoomed-out map is only ever shrunk (mipmapped), never
+                // magnified (2026-12-08); between half that and that.
+                Assert.InRange(perTexel, cap / 2f, cap * 1.0001f);
             }
 
             Assert.True(model.SpanBlocks >= width * bpp, $"at {bpp}: {model.SpanBlocks} across");
@@ -424,9 +429,10 @@ public sealed class MiniMapTerrainTextureTests
     }
 
     [Fact]
-    public void A_phone_holds_about_half_the_texels_for_texels_up_to_two_screen_pixels()
+    public void A_phone_holds_a_quarter_of_the_texels_for_texels_up_to_two_screen_pixels()
     {
-        // The user, 2026-12-07: the phone's large map took some 60 MB at 1.41 pixels a texel.
+        // The user, 2026-12-07: the phone's large map took some 60 MB at 1.41 pixels a texel. The
+        // computer's texels went down to a screen pixel on 2026-12-08 (mipmaps); the phone's stay.
         var transform = new MapTransform(Vector2.Zero, 4f, new Vector2(600f, 300f));
         MiniMapTerrainTextureModel Model(bool phone)
         {
@@ -439,9 +445,9 @@ public sealed class MiniMapTerrainTextureTests
         var computer = Model(phone: false);
         var phone = Model(phone: true);
         var ratio = (phone.TextureSize * (double)phone.TextureHeight) / (computer.TextureSize * (double)computer.TextureHeight);
-        Assert.InRange(ratio, 0.4, 0.65);
+        Assert.InRange(ratio, 0.2, 0.4);
         Assert.InRange(phone.ScreenPixelsPerTexel(4f), 1f, 2f);
-        Assert.True(computer.ScreenPixelsPerTexel(4f) <= 1.41f);
+        Assert.True(computer.ScreenPixelsPerTexel(4f) <= 1.0001f);
         Assert.True(phone.SpanBlocks >= 2_400 && phone.SpanBlocksZ >= 1_200);
     }
 

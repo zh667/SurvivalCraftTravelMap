@@ -95,10 +95,10 @@ public sealed class PaintedTileCacheTests
     }
 
     [Fact]
-    public void Halving_weights_texels_by_opacity()
+    public void Halving_averages_premultiplied_texels()
     {
         var half = PaintedTileCache.Average(new Rgba32(200, 100, 0, 255), default, default, new Rgba32(100, 100, 100, 255));
-        Assert.Equal(new Rgba32(150, 100, 50, 128), half);
+        Assert.Equal(new Rgba32(75, 50, 25, 128), half);
         Assert.Equal(default, PaintedTileCache.Average(default, default, default, default));
     }
 

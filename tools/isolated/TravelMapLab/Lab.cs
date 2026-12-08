@@ -58,6 +58,8 @@ public class Lab : ModLoader
 
     static string packageVersion = "";
 
+    static float? texelCap;
+
     /// <summary>
     /// Where the lab reads its mode and writes its results: next to the exe on a PC; on a phone (the
     /// game's folder on shared storage, reachable over adb) sctm-lab/ in the game's folder.
@@ -96,6 +98,17 @@ public class Lab : ModLoader
 #endif
         var m = Path.Combine(LabDirectory, "lab-mode.txt");
         if (File.Exists(m)) mode = File.ReadAllText(m).Trim();
+
+        // "zoom cap=1.0": compare texel caps (MiniMapTerrainTextureOptions.ScreenPixelsPerTexelCapOverride).
+        var capAt = mode.IndexOf(" cap=", StringComparison.Ordinal);
+        if (capAt > 0)
+        {
+            texelCap = float.Parse(mode[(capAt + 5)..], System.Globalization.CultureInfo.InvariantCulture);
+            mode = mode[..capAt];
+            typeof(TravelMapComponent).Assembly.GetType("SurvivalcraftTravelMap.UI.MiniMapTerrainTextureOptions")!
+                .GetProperty("ScreenPixelsPerTexelCapOverride", BindingFlags.Static | BindingFlags.NonPublic)!
+                .SetValue(null, texelCap);
+        }
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
@@ -348,7 +361,7 @@ public class Lab : ModLoader
             follow?.SetValue(settings, live);
             pinnedTime = time;
             foreach (var x in Seconds(2)) yield return x;
-            foreach (var zoom in new[] { 0.25f, 0.35f, 0.5f, 0.7f, 1f, 1.4f, 2f, 2.8f, 4f })
+            foreach (var zoom in new[] { 0.25f, 0.35f, 0.5f, 0.7f, 0.95f, 1.05f, 1.3f, 1.45f, 1.9f, 2.1f, 2.6f, 2.9f, 4f })
             {
                 phase = $"zoom {config} {zoom}";
                 var dialog = OpenLargeMap(center);
@@ -404,6 +417,16 @@ public class Lab : ModLoader
             foreach (var x in Seconds(4)) yield return x;
             var sweep = new List<object>();
             var sweepShots = new List<object>();
+            var uploadProp = typeof(MapSurfaceWidget).GetProperty("LastTerrainUploadMilliseconds", BindingFlags.Instance | BindingFlags.NonPublic);
+            var lastUpload = -1.0;
+            double UploadMs()
+            {
+                // The upload of this frame, if there was one (the property keeps the last one's time).
+                var ms = uploadProp?.GetValue(surface) is double v ? v : -1;
+                var fresh = ms != lastUpload ? Math.Round(ms, 2) : 0;
+                lastUpload = ms;
+                return fresh;
+            }
             var t0 = Time.RealTime;
             var last = t0;
             var shotAt = new Queue<double>([1.3, 2.6, 6.0, 7.3, 8.6]);
@@ -414,7 +437,7 @@ public class Lab : ModLoader
                 bppProp.SetValue(mapSettings, bpp);
                 var model = modelField.GetValue(surface);
                 int MProp(string n) => model?.GetType().GetProperty(n, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(model) is int v ? v : -1;
-                sweep.Add(new { t = Math.Round(t, 3), bpp = Math.Round(bpp, 3), frameMs = Math.Round((Time.RealTime - last) * 1000, 1), texelBlocks = MProp("TexelBlocks"), texelsPerBlock = MProp("TexelsPerBlock"), textureSize = MProp("TextureSize"), dirty = MProp("DirtyCellCount"), empty = MProp("EmptyCellCount") });
+                sweep.Add(new { t = Math.Round(t, 3), bpp = Math.Round(bpp, 3), frameMs = Math.Round((Time.RealTime - last) * 1000, 1), texelBlocks = MProp("TexelBlocks"), texelsPerBlock = MProp("TexelsPerBlock"), textureSize = MProp("TextureSize"), textureHeight = MProp("TextureHeight"), dirty = MProp("DirtyCellCount"), empty = MProp("EmptyCellCount"), uploadMs = UploadMs() });
                 last = Time.RealTime;
                 if (shotAt.Count > 0 && t >= shotAt.Peek() && !Phone)
                 {
@@ -440,6 +463,9 @@ public class Lab : ModLoader
             }
 
             metrics["zoomSweep"] = sweep;
+            metrics["texelCap"] = texelCap ?? -1f;
+            metrics["managedMb"] = Math.Round(GC.GetTotalMemory(false) / 1048576.0, 1);
+            metrics["processMb"] = Math.Round(System.Diagnostics.Process.GetCurrentProcess().WorkingSet64 / 1048576.0, 1);
             metrics["zoomSweepShots"] = sweepShots;
             CloseLargeMap();
         }
