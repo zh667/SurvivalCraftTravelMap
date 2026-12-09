@@ -43,6 +43,7 @@ public sealed class TravelMapModLoader : ModLoader
                 DialogsManager.Alert("Mod conflict", message);
             },
             message => Engine.Log.Warning($"[TravelMap] {message}"));
+        RefreshRateRescue.Install();
     }
 }
 

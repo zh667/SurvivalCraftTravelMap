@@ -38,6 +38,9 @@ public static class TravelMapDialogCancelPolicy
 
 public sealed class TravelMapDialog : Dialog
 {
+    /// <summary>The player's spawn point for the large map (see MapSurfaceWidget.SpawnPositionProvider).</summary>
+    public Func<System.Numerics.Vector3?> SpawnPositionProvider { get; set; } = static () => null;
+
     private static readonly Color Basalt = new(0x1B, 0x26, 0x28, 0xFF);
     private static readonly Color Moss = new(0x6F, 0x8A, 0x3B, 0xFF);
     private static readonly Color SurveyCyan = new(0x74, 0xC9, 0xC8, 0xFF);
@@ -165,6 +168,7 @@ public sealed class TravelMapDialog : Dialog
             brightness)
         {
             GameTimeProvider = _gameTime,
+            FlatOnly = () => _mapViewState.Mode == MapViewMode.Cave,
             ShowMapInformation = false,
             AutoCenterOnPlayer = false,
             ShowWaypointLabels = true,
@@ -185,6 +189,7 @@ public sealed class TravelMapDialog : Dialog
         _surface.TerrainTextureOptions = MiniMapTerrainTextureOptions.ForLargeMap(
             settings.LargeMapDetail);
         _surface.PreviousDeathProvider = _previousDeath;
+        _surface.SpawnPositionProvider = () => SpawnPositionProvider();
         _mapHost.Children.Add(_surface);
 
         _mapInformationHost = new CanvasWidget
@@ -410,7 +415,7 @@ public sealed class TravelMapDialog : Dialog
                     MathF.Max(1f, _surface.ActualSize.Y)),
                 BlocksPerPixel = _settings.LargeMapBlocksPerPixel,
             },
-            new NVector2(position.X, position.Z));
+            _surface.ToPlane(position));
         HideContextMenu();
         _settingsWidget.IsVisible = false;
         _noticeController.Clear();
@@ -457,7 +462,7 @@ public sealed class TravelMapDialog : Dialog
         var livePosition = _playerPose().Position;
         _surface.Transform = _followState.Update(
             _surface.Transform,
-            new NVector2(livePosition.X, livePosition.Z));
+            _surface.ToPlane(livePosition));
         _locateButton.Text = _followState.IsFollowing
             ? TravelMapText.Get("followingPlayer", "跟随中")
             : TravelMapText.Get("followPlayer", "跟随玩家");
@@ -517,6 +522,7 @@ public sealed class TravelMapDialog : Dialog
         if (_surfaceModeButton.IsClicked)
         {
             _mapViewState.ShowSurface();
+            _mapViewState.MarkChosenByHand();
             HideContextMenu();
             return;
         }
@@ -524,6 +530,7 @@ public sealed class TravelMapDialog : Dialog
         if (_caveModeButton.IsClicked)
         {
             _mapViewState.ShowCave(_playerPose().Position.Y);
+            _mapViewState.MarkChosenByHand();
             HideContextMenu();
             return;
         }
@@ -650,7 +657,7 @@ public sealed class TravelMapDialog : Dialog
             var clickedDeath = _surface.HitLastDeath(local) ?? _surface.HitPreviousDeath(local);
             if (clickedDeath is not null)
             {
-                ResetToWorld(new NVector2(clickedDeath.Position.X, clickedDeath.Position.Z));
+                ResetToWorld(_surface.ToPlane(clickedDeath.Position));
                 Input.Clear();
                 return;
             }
@@ -662,8 +669,8 @@ public sealed class TravelMapDialog : Dialog
             local,
             wheelSteps,
             hovered,
-            0.25f,
-            32f);
+            TravelMapSettings.LargeMapMinBlocksPerPixel,
+            TravelMapSettings.LargeMapMaxBlocksPerPixel);
         ApplyTransformCommand(zoom);
 
         if (hovered && Input.IsMouseButtonDown(MouseButton.Left))
@@ -778,7 +785,7 @@ public sealed class TravelMapDialog : Dialog
                 && (_surface.HitLastDeath(local) ?? _surface.HitPreviousDeath(local)) is { } death)
             {
                 _touchGesture.Reset();
-                ResetToWorld(new NVector2(death.Position.X, death.Position.Z));
+                ResetToWorld(_surface.ToPlane(death.Position));
                 Input.Clear();
                 return true;
             }
@@ -820,8 +827,8 @@ public sealed class TravelMapDialog : Dialog
         var update = _touchGesture.Update(
             touches,
             _surface.Transform,
-            minimumBlocksPerPixel: 0.25f,
-            maximumBlocksPerPixel: 32f);
+            minimumBlocksPerPixel: TravelMapSettings.LargeMapMinBlocksPerPixel,
+            maximumBlocksPerPixel: TravelMapSettings.LargeMapMaxBlocksPerPixel);
         ApplyTransformCommand(update.Command);
         return update.Consumed;
     }
@@ -831,7 +838,7 @@ public sealed class TravelMapDialog : Dialog
         var position = _playerPose().Position;
         _surface.Transform = _followState.Locate(
             _surface.Transform,
-            new NVector2(position.X, position.Z));
+            _surface.ToPlane(position));
         HideContextMenu();
         RefreshScaleText();
     }
@@ -874,7 +881,8 @@ public sealed class TravelMapDialog : Dialog
 
     private void OpenTeleportMenuAt(NVector2 local, Vector2 screenPointer)
     {
-        var world = _surface.Transform.ScreenToWorld(local);
+        // On the oblique map the plane point is turned back into the column drawn there.
+        var world = _surface.PlaneToWorld(_surface.Transform.ScreenToWorld(local));
         var command = _controller.HandleRightClick(
             world,
             _surface.IsExplored(world),
@@ -1123,6 +1131,7 @@ public sealed class TravelMapDialog : Dialog
         TravelMapContextAction.TeleportToWaypoint => TravelMapText.Get("teleportToWaypoint", "传送到此坐标点"),
         TravelMapContextAction.RenameWaypoint => TravelMapText.Get("rename", "重命名"),
         TravelMapContextAction.DeleteWaypoint => TravelMapText.Get("delete", "删除"),
+        TravelMapContextAction.ColorWaypoint => TravelMapText.Get("waypointColor", "换颜色"),
         TravelMapContextAction.Cancel => TravelMapText.Get("cancel", "取消"),
         TravelMapContextAction.TeleportToLastDeath => TravelMapText.Get(
             "teleportToLastDeath",

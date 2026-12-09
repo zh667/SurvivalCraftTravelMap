@@ -6,4 +6,5 @@ public sealed record Waypoint(
     Guid Id,
     string Name,
     Vector3 Position,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    int Color = 0);

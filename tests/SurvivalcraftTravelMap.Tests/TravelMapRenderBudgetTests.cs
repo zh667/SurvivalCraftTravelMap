@@ -267,7 +267,7 @@ public sealed class TravelMapRenderBudgetTests
         Assert.Equal(
             first.Terrain.Select(CellIdentity).ToArray(),
             returned.Terrain.Select(CellIdentity).ToArray());
-        Assert.All(returned.Terrain, cell => Assert.Equal(color, cell.Color));
+        Assert.All(returned.Terrain, cell => Assert.Equal(TestColors.Graded(color), cell.Color));
     }
 
     [Fact]
@@ -475,9 +475,9 @@ public sealed class TravelMapRenderBudgetTests
         TravelMapRenderModel.RenderTerrain(source, transform, 1f, secondSink);
 
         Assert.NotEmpty(firstSink.Terrain);
-        Assert.All(firstSink.Terrain, cell => Assert.Equal(firstColor, cell.Color));
+        Assert.All(firstSink.Terrain, cell => Assert.Equal(TestColors.Graded(firstColor), cell.Color));
         Assert.NotEmpty(secondSink.Terrain);
-        Assert.All(secondSink.Terrain, cell => Assert.Equal(secondColor, cell.Color));
+        Assert.All(secondSink.Terrain, cell => Assert.Equal(TestColors.Graded(secondColor), cell.Color));
         Assert.Equal(2, source.SnapshotCloneCount);
         Assert.InRange(
             source.CachedLodSampleCount,
@@ -578,7 +578,7 @@ public sealed class TravelMapRenderBudgetTests
         var partiallyExploredCell = Assert.Single(
             sink.Terrain,
             cell => cell.WorldX == 0 && cell.WorldZ == 0);
-        Assert.Equal(color, partiallyExploredCell.Color);
+        Assert.Equal(TestColors.Graded(color), partiallyExploredCell.Color);
         Assert.Equal(2f, partiallyExploredCell.ScreenMaximum.X - partiallyExploredCell.ScreenMinimum.X);
         var neighboringCell = Assert.Single(
             sink.Terrain,
@@ -629,7 +629,7 @@ public sealed class TravelMapRenderBudgetTests
         Assert.Equal(2, statistics.WorldStride);
         Assert.Equal(0, source.PixelQueries);
         Assert.NotEmpty(sink.Terrain);
-        Assert.All(sink.Terrain, cell => Assert.Equal(new Rgba32(50, 40, 30, 255), cell.Color));
+        Assert.All(sink.Terrain, cell => Assert.Equal(TestColors.Graded(new Rgba32(101, 81, 61, 255), 0.5f), cell.Color));
         // Ascending world X maps to descending screen X after the 180-degree plane rotation.
         for (var index = 1; index < sink.Terrain.Count; index++)
         {

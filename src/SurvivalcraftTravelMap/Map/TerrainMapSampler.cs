@@ -7,6 +7,13 @@ public interface ITerrainMapSource
     bool IsChunkSurfaceReady(TerrainChunkCoordinate chunk) =>
         IsColumnReady(chunk.OriginX, chunk.OriginZ);
 
+    /// <summary>
+    /// Whether the game holds the chunk loaded and has done what it does to a chunk as it loads
+    /// (freezing, thawing and snowing it for the season): from then on it changes only as snow
+    /// falls or blocks change, so the map shows it as recorded. False when not known.
+    /// </summary>
+    bool IsChunkSettled(TerrainChunkCoordinate chunk) => false;
+
     int GetTopHeight(int x, int z);
 
     int GetContent(int x, int y, int z);
@@ -59,12 +66,49 @@ public interface ITerrainMapSource
     /// ices water where it is above -35. A source that cannot tell treats all water as open sea.
     /// </summary>
     float GetOceanShoreDistance(int x, int z) => float.NegativeInfinity;
+
+    /// <summary>
+    /// A colour for a block the bundled palette does not list (a mod block), from its own texture.
+    /// </summary>
+    bool TryGetBlockTextureColor(int content, out Rgba32 color)
+    {
+        color = default;
+        return false;
+    }
+
+    /// <summary>Whether a block is a tree crown (leaves), which the oblique view draws floating over the ground.</summary>
+    bool IsFoliage(int content) => false;
+
+    /// <summary>Whether <see cref="TryGetEnvironmentColor"/> knows a colour map for the block.</summary>
+    bool HasEnvironmentColor(int content) => TryGetEnvironmentColor(content, 0, 0, out _);
+
+    /// <summary>
+    /// Whether a block is a tree's wood (a trunk or a branch log). Under a crown it is part of the tree,
+    /// not the ground: a crown over its trunk was drawn as a solid pillar down to the ground.
+    /// </summary>
+    bool IsTreeTrunk(int content) => false;
+
+    /// <summary>Whether a cell is open space a crown can hang over (air, plants, snow layers).</summary>
+    bool IsOpenUnderFoliage(int x, int y, int z) => IsPassableCell(x, y, z);
+
+    /// <summary>
+    /// A column's surface height (as <see cref="TryGetSolidHeight"/>) and the light its top block
+    /// gives off (a torch, lava), for the relief; false when the column's chunk isn't loaded.
+    /// </summary>
+    bool TryGetSurfaceColumn(int x, int z, out int height, out int emittedLight)
+    {
+        emittedLight = 0;
+        return TryGetSolidHeight(x, z, out height);
+    }
 }
 
 public sealed class TerrainMapSampler
 {
     private readonly ITerrainMapSource _terrain;
     private readonly IReadOnlyDictionary<int, BlockPixelData> _blockPixels;
+
+    /// <summary>See <see cref="ITerrainMapSource.IsChunkSettled"/>.</summary>
+    public bool IsChunkSettled(TerrainChunkCoordinate chunk) => _terrain.IsChunkSettled(chunk);
 
     public TerrainMapSampler(ITerrainMapSource terrain, Stream blockPixelJson)
         : this(terrain, BlockPixelData.LoadDictionary(blockPixelJson))
@@ -79,6 +123,9 @@ public sealed class TerrainMapSampler
         _terrain = terrain;
         _blockPixels = BlockPixelData.ValidateAndCopy(blockPixels);
     }
+
+    /// <summary>The bundled palette, by block number.</summary>
+    internal IReadOnlyDictionary<int, BlockPixelData> BlockPixels => _blockPixels;
 
     public Rgba32 Sample(int x, int z)
     {
@@ -104,7 +151,7 @@ public sealed class TerrainMapSampler
                 throw new InvalidDataException($"Terrain content {content} is invalid.");
             }
 
-            return CreateGeneratedColor(content);
+            return UnlistedBlockColor(content, x, y, z);
         }
 
         if (!pixel.NeedChangeWithEnvironment)
@@ -124,6 +171,15 @@ public sealed class TerrainMapSampler
             : EnvironmentPalettes.Lookup(content, temperature, humidity);
         return Multiply(environmentColor, pixel.Color);
     }
+
+    /// <summary>How much of a block a flower or other small plant colours (the rest is the ground under it).</summary>
+    internal const float PlantCover = 0.3f;
+
+    private static Rgba32 Mix(Rgba32 plant, Rgba32 ground, float cover) => new(
+        (byte)MathF.Round((plant.R * cover) + (ground.R * (1f - cover))),
+        (byte)MathF.Round((plant.G * cover) + (ground.G * (1f - cover))),
+        (byte)MathF.Round((plant.B * cover) + (ground.B * (1f - cover))),
+        byte.MaxValue);
 
     internal const int SnowContent = 61;
     internal const int IceContent = 62;
@@ -185,8 +241,94 @@ public sealed class TerrainMapSampler
                 observedFrozen,
                 FindFreezeLimit(x, z, freezeTestHeight));
         var sample = SampleSurface(x, z, topHeight, content);
-        return sample with { Season = season };
+        sample = sample with { Season = season };
+        if (seasonKind == MapSeasonKind.Water || IsWater(content))
+        {
+            // Under water the relief keeps the floor: its block and how deep it lies, for the
+            // clear-water look (shallows over sand turquoise, deep water blue).
+            var depth = 0;
+            var y = topHeight;
+            while (y > 0 && depth < MaximumWaterDepth && IsWaterOrIce(_terrain.GetContent(x, y, z)))
+            {
+                depth++;
+                y--;
+            }
+
+            sample = sample with { WaterDepth = (byte)depth, Content = _terrain.GetContent(x, y, z) };
+        }
+
+        else if (_terrain.IsFoliage(content) || (_terrain.IsTreeTrunk(content) && HasFoliageBeside(x, topHeight, z)))
+        {
+            sample = sample with { Ground = FindGroundUnderFoliage(x, z, topHeight) };
+        }
+
+        return sample;
     }
+
+    /// <summary>
+    /// The ground under a tree crown: down through the leaves and the tree's wood, then through open
+    /// space, to the first solid block. -1 when the leaves rest on the ground (a bush: no open space and
+    /// no trunk) or it lies too far down.
+    /// <para>
+    /// The wood matters: a crown over its trunk or a branch, about one crown column in five in an
+    /// isolated run's forests (2026-12-07), stopped at the wood and was drawn as a solid pillar 9 to 17
+    /// blocks tall, the grey bars of the 2.9.1 oblique view. Under a trunk, the ground is where it stands.
+    /// </para>
+    /// </summary>
+    private int FindGroundUnderFoliage(int x, int z, int top)
+    {
+        var y = top;
+        var wood = false;
+        while (y > 0 && top - y < MaximumTreeDepth)
+        {
+            var content = _terrain.GetContent(x, y, z);
+            if (_terrain.IsTreeTrunk(content))
+            {
+                wood = true;
+            }
+            else if (!_terrain.IsFoliage(content))
+            {
+                break;
+            }
+
+            y--;
+        }
+
+        if (top - y >= MaximumTreeDepth)
+        {
+            return -1;
+        }
+
+        var open = 0;
+        while (y > 0 && open < MaximumOpenUnderCrown && _terrain.IsOpenUnderFoliage(x, y, z))
+        {
+            y--;
+            open++;
+        }
+
+        return (open == 0 && !wood) || open >= MaximumOpenUnderCrown ? -1 : y;
+    }
+
+    /// <summary>A log at the top is a tree's (its trunk above the crown) when leaves grow beside it.</summary>
+    private bool HasFoliageBeside(int x, int y, int z) =>
+        _terrain.IsFoliage(_terrain.GetContent(x - 1, y, z))
+        || _terrain.IsFoliage(_terrain.GetContent(x + 1, y, z))
+        || _terrain.IsFoliage(_terrain.GetContent(x, y, z - 1))
+        || _terrain.IsFoliage(_terrain.GetContent(x, y, z + 1))
+        || _terrain.IsFoliage(_terrain.GetContent(x - 1, y - 1, z))
+        || _terrain.IsFoliage(_terrain.GetContent(x + 1, y - 1, z))
+        || _terrain.IsFoliage(_terrain.GetContent(x, y - 1, z - 1))
+        || _terrain.IsFoliage(_terrain.GetContent(x, y - 1, z + 1));
+
+    /// <summary>How far down through leaves and trunk the ground is looked for (tall spruces stand about 20).</summary>
+    private const int MaximumTreeDepth = 32;
+    private const int MaximumOpenUnderCrown = 32;
+
+    private const int MaximumWaterDepth = 63;
+
+    private static bool IsWater(int content) => content is WaterContent or 226 or 229 or 232 or 233;
+
+    private static bool IsWaterOrIce(int content) => content == IceContent || IsWater(content);
 
     /// <summary>
     /// Water ices over when its place freezes unless it lies far out at sea. The game freezes a
@@ -255,19 +397,34 @@ public sealed class TerrainMapSampler
             // A missing optional palette entry must not make the whole 16x16 terrain
             // chunk disappear, so give every future positive ID a stable opaque color.
             return new TerrainSample(
-                CreateGeneratedColor(content),
+                UnlistedBlockColor(content, x, topHeight, z),
                 isCrossPlant ? Math.Max(0, topHeight - 1) : topHeight,
                 isCrossPlant,
-                0);
+                0,
+                content);
         }
 
         if (!pixel.NeedChangeWithEnvironment)
         {
+            // A flower covers a corner of its block: in game the grass under it is most of what
+            // shows, so it tints the ground rather than painting the block its own pure colour
+            // (red, purple and white squares scattered like confetti over every meadow).
+            var plantColor = pixel.Color;
+            if (isCrossPlant && topHeight > 0)
+            {
+                var groundContent = _terrain.GetContent(x, topHeight - 1, z);
+                if (groundContent > 0 && !_terrain.IsCrossPlant(groundContent))
+                {
+                    plantColor = Mix(pixel.Color, SampleSurface(x, z, topHeight - 1, groundContent).Color, PlantCover);
+                }
+            }
+
             return new TerrainSample(
-                pixel.Color,
+                plantColor,
                 isCrossPlant ? Math.Max(0, topHeight - 1) : topHeight,
                 isCrossPlant,
-                0);
+                0,
+                content);
         }
 
         var temperature = _terrain.GetSeasonalTemperature(x, z)
@@ -284,7 +441,8 @@ public sealed class TerrainMapSampler
             Multiply(environmentColor, pixel.Color),
             isCrossPlant ? Math.Max(0, topHeight - 1) : topHeight,
             isCrossPlant,
-            0);
+            0,
+            content);
     }
 
     public bool TrySample(int x, int z, out Rgba32 color)
@@ -329,6 +487,24 @@ public sealed class TerrainMapSampler
         Span<byte> heightShades,
         Span<byte> seasons)
     {
+        return TrySampleChunk(chunk, destination, heightShades, seasons, Span<MapRelief>.Empty);
+    }
+
+    /// <param name="relief">Receives one <see cref="MapRelief"/> per pixel, or empty to skip it.</param>
+    public bool TrySampleChunk(
+        TerrainChunkCoordinate chunk,
+        Span<Rgba32> destination,
+        Span<byte> heightShades,
+        Span<byte> seasons,
+        Span<MapRelief> relief)
+    {
+        if (!relief.IsEmpty && relief.Length != TerrainChunkCoordinate.PixelCount)
+        {
+            throw new ArgumentException(
+                $"Relief destination must be exactly {TerrainChunkCoordinate.PixelCount} values.",
+                nameof(relief));
+        }
+
         if (seasons.Length != TerrainChunkCoordinate.PixelCount)
         {
             throw new ArgumentException(
@@ -358,6 +534,9 @@ public sealed class TerrainMapSampler
         const int heightGridSize = TerrainChunkCoordinate.Size + 2;
         Span<int> heights = stackalloc int[heightGridSize * heightGridSize];
         Span<byte> crossPlants = stackalloc byte[TerrainChunkCoordinate.PixelCount];
+        Span<int> contents = stackalloc int[TerrainChunkCoordinate.PixelCount];
+        Span<byte> waterDepths = stackalloc byte[TerrainChunkCoordinate.PixelCount];
+        Span<int> grounds = stackalloc int[TerrainChunkCoordinate.PixelCount];
         for (var localZ = 0; localZ < TerrainChunkCoordinate.Size; localZ++)
         {
             for (var localX = 0; localX < TerrainChunkCoordinate.Size; localX++)
@@ -368,6 +547,9 @@ public sealed class TerrainMapSampler
                 seasons[index] = sample.Season;
                 heights[((localZ + 1) * heightGridSize) + localX + 1] = sample.SolidHeight;
                 crossPlants[index] = sample.IsCrossPlant ? (byte)1 : (byte)0;
+                contents[index] = sample.Content;
+                waterDepths[index] = sample.WaterDepth;
+                grounds[index] = sample.Ground;
                 if (sample.Color.A == 0)
                 {
                     return false;
@@ -414,7 +596,43 @@ public sealed class TerrainMapSampler
             }
         }
 
+        if (!relief.IsEmpty)
+        {
+            SampleRelief(chunk, heights, heightGridSize, contents, waterDepths, grounds, relief);
+        }
+
         return true;
+    }
+
+    /// <summary>
+    /// The relief as recorded: height, water and block. Sun and sky start open and glow dark;
+    /// <see cref="ReliefBaker"/> works them out from the stored map around the chunk.
+    /// </summary>
+    private static void SampleRelief(
+        TerrainChunkCoordinate chunk,
+        ReadOnlySpan<int> heights,
+        int heightGridSize,
+        ReadOnlySpan<int> contents,
+        ReadOnlySpan<byte> waterDepths,
+        ReadOnlySpan<int> grounds,
+        Span<MapRelief> relief)
+    {
+        for (var localZ = 0; localZ < TerrainChunkCoordinate.Size; localZ++)
+        {
+            for (var localX = 0; localX < TerrainChunkCoordinate.Size; localX++)
+            {
+                var index = (localZ * TerrainChunkCoordinate.Size) + localX;
+                var height = heights[((localZ + 1) * heightGridSize) + localX + 1];
+                relief[index] = new MapRelief(
+                    MapRelief.EncodeHeight(height),
+                    byte.MaxValue,
+                    byte.MaxValue,
+                    waterDepths[index],
+                    0,
+                    (ushort)Math.Clamp(contents[index], 0, ushort.MaxValue),
+                    grounds[index] >= 0 ? MapRelief.EncodeHeight(grounds[index]) : (byte)0);
+            }
+        }
     }
 
     private int? TryGetSolidHeight(int x, int z) =>
@@ -430,6 +648,38 @@ public sealed class TerrainMapSampler
         (byte)(left.G * right.G / 255),
         (byte)(left.B * right.B / 255),
         (byte)(left.A * right.A / 255));
+
+    /// <summary>
+    /// A block outside the bundled palette: its texture's colour, tinted as the game tints it where it
+    /// has a colour map. Leaf textures are grey and only green in game (poplar crowns stood as grey
+    /// pillars in the 2.9.1 oblique view); leaves without a map of their own take the oak's.
+    /// </summary>
+    private Rgba32 UnlistedBlockColor(int content, int x, int y, int z)
+    {
+        if (!_terrain.TryGetBlockTextureColor(content, out var color))
+        {
+            return CreateGeneratedColor(content);
+        }
+
+        var foliage = _terrain.IsFoliage(content);
+        var temperature = 0;
+        var humidity = 0;
+        if (foliage || _terrain.HasEnvironmentColor(content))
+        {
+            temperature = _terrain.GetSeasonalTemperature(x, z) + GetTemperatureAdjustmentAtHeight(y);
+            humidity = _terrain.GetSeasonalHumidity(x, z);
+        }
+
+        if (_terrain.TryGetEnvironmentColor(content, temperature, humidity, out var tint)
+            || (foliage && _terrain.TryGetEnvironmentColor(OakLeavesContent, temperature, humidity, out tint)))
+        {
+            return Multiply(tint, color);
+        }
+
+        return color;
+    }
+
+    private const int OakLeavesContent = 12;
 
     private static Rgba32 CreateGeneratedColor(int content)
     {
@@ -486,7 +736,10 @@ public sealed class TerrainMapSampler
         Rgba32 Color,
         int SolidHeight,
         bool IsCrossPlant,
-        byte Season);
+        byte Season,
+        int Content = 0,
+        byte WaterDepth = 0,
+        int Ground = -1);
 
     private static class EnvironmentPalettes
     {

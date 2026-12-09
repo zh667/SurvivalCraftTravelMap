@@ -124,6 +124,23 @@ public sealed class WaypointRepository
         }
     }
 
+    /// <summary>Gives a saved point one of <see cref="Settings.TravelMapMarkerColors"/> (0: its own).</summary>
+    public bool SetColor(Guid id, int color)
+    {
+        lock (_sync)
+        {
+            EnsureWritable();
+            var index = _waypoints.FindIndex(waypoint => waypoint.Id == id);
+            if (index < 0)
+            {
+                return false;
+            }
+
+            _waypoints[index] = _waypoints[index] with { Color = color is > 0 && color < 64 ? color : 0 };
+            return true;
+        }
+    }
+
     public bool Remove(Guid id)
     {
         lock (_sync)
@@ -331,11 +348,19 @@ public sealed class WaypointRepository
                 throw new InvalidDataException("Waypoint creation times must be valid.");
             }
 
+            // Colour came after schema 1's first files: optional, and older builds ignore it.
+            var color = persisted.TryGetProperty("color", out var colorElement)
+                && colorElement.ValueKind == JsonValueKind.Number
+                && colorElement.TryGetInt32(out var parsedColor)
+                && parsedColor is > 0 and < 64
+                    ? parsedColor
+                    : 0;
             waypoints.Add(new Waypoint(
                 id,
                 name,
                 position,
-                createdAt.ToUniversalTime()));
+                createdAt.ToUniversalTime(),
+                color));
         }
 
         return waypoints;
@@ -467,6 +492,10 @@ public sealed class WaypointRepository
         [JsonPropertyName("createdAt")]
         public DateTimeOffset CreatedAt { get; init; }
 
+        [JsonPropertyName("color")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public int Color { get; init; }
+
         public static PersistedWaypoint FromWaypoint(Waypoint waypoint) => new()
         {
             Id = waypoint.Id,
@@ -475,6 +504,7 @@ public sealed class WaypointRepository
             Y = waypoint.Position.Y,
             Z = waypoint.Position.Z,
             CreatedAt = waypoint.CreatedAt,
+            Color = waypoint.Color,
         };
     }
 }

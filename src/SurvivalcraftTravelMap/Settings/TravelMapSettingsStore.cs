@@ -518,6 +518,51 @@ public sealed class TravelMapSettingsStore
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? HeightShadingStyle { get; set; }
 
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? MapLook { get; set; }
+
+        public bool UseTextureGrain { get; set; }
+
+        public float MiniMapOpacity { get; set; } = 1f;
+
+        public int CreatureMarkerRange { get; set; } = 64;
+
+        public bool ShowHostileCreatures { get; set; } = true;
+
+        public bool ShowNeutralCreatures { get; set; } = true;
+
+        public bool ShowPassiveCreatures { get; set; } = true;
+
+        public bool ShowCreaturesOnMiniMap { get; set; } = true;
+
+        public bool ShowCreaturesOnLargeMap { get; set; } = true;
+
+        public bool ShowCreatureHeightArrows { get; set; } = true;
+
+        public int PlayerArrowColor { get; set; }
+
+        public float PlayerArrowScale { get; set; } = 1f;
+
+        public bool ShowChunkGrid { get; set; }
+
+        public float MapTextScale { get; set; } = 1f;
+
+        public bool ShowWaypointsInWorld { get; set; } = true;
+
+        public bool ShowWaypointBeams { get; set; }
+
+        public int WaypointWorldDistance { get; set; }
+
+        public int WaypointLabelMode { get; set; }
+
+        public bool ShowSpawnMarker { get; set; } = true;
+
+        public bool AutoCaveView { get; set; }
+
+        public float MiniMapEnlargeScale { get; set; } = 2f;
+
+        public bool MiniMapEnlargeToggle { get; set; }
+
         public bool AcceptTeleportInvitations { get; set; } = true;
 
         public bool ShowCreatureMarkers { get; set; } = true;
@@ -580,6 +625,8 @@ public sealed class TravelMapSettingsStore
                 ShowCoordinates = ShowCoordinates,
                 UseDayNightTint = UseDayNightTint,
                 HeightShadingStyle = ParseHeightShadingStyle(HeightShadingStyle, UseHeightShading),
+                MapLook = ParseMapLook(MapLook),
+                UseTextureGrain = UseTextureGrain,
                 AcceptTeleportInvitations = AcceptTeleportInvitations,
                 ShowCreatureMarkers = ShowCreatureMarkers,
                 ShowBirdMarkers = ShowBirdMarkers,
@@ -601,6 +648,26 @@ public sealed class TravelMapSettingsStore
                 LargeMapDetail = ParseLargeMapDetail(LargeMapDetail),
                 LargeMapHotkey = LargeMapHotkey,
                 NightMinimumBrightness = NightMinimumBrightness,
+                MiniMapOpacity = MiniMapOpacity,
+                CreatureMarkerRange = CreatureMarkerRange,
+                ShowHostileCreatures = ShowHostileCreatures,
+                ShowNeutralCreatures = ShowNeutralCreatures,
+                ShowPassiveCreatures = ShowPassiveCreatures,
+                ShowCreaturesOnMiniMap = ShowCreaturesOnMiniMap,
+                ShowCreaturesOnLargeMap = ShowCreaturesOnLargeMap,
+                ShowCreatureHeightArrows = ShowCreatureHeightArrows,
+                PlayerArrowColor = PlayerArrowColor,
+                PlayerArrowScale = PlayerArrowScale,
+                ShowChunkGrid = ShowChunkGrid,
+                MapTextScale = MapTextScale,
+                ShowWaypointsInWorld = ShowWaypointsInWorld,
+                ShowWaypointBeams = ShowWaypointBeams,
+                WaypointWorldDistance = WaypointWorldDistance,
+                WaypointLabelMode = WaypointLabelMode,
+                ShowSpawnMarker = ShowSpawnMarker,
+                AutoCaveView = AutoCaveView,
+                MiniMapEnlargeScale = MiniMapEnlargeScale,
+                MiniMapEnlargeToggle = MiniMapEnlargeToggle,
             };
         }
 
@@ -613,6 +680,8 @@ public sealed class TravelMapSettingsStore
             ShowCoordinates = settings.ShowCoordinates,
             UseDayNightTint = settings.UseDayNightTint,
             HeightShadingStyle = settings.HeightShadingStyle.ToString(),
+            MapLook = settings.MapLook.ToString(),
+            UseTextureGrain = settings.UseTextureGrain,
             UseHeightShading = settings.HeightShadingStyle
                 != global::SurvivalcraftTravelMap.Settings.HeightShadingStyle.Off,
             AcceptTeleportInvitations = settings.AcceptTeleportInvitations,
@@ -635,8 +704,34 @@ public sealed class TravelMapSettingsStore
             LargeMapDetail = settings.LargeMapDetail.ToString(),
             LargeMapHotkey = settings.LargeMapHotkey,
             NightMinimumBrightness = settings.NightMinimumBrightness,
+            MiniMapOpacity = settings.MiniMapOpacity,
+            CreatureMarkerRange = settings.CreatureMarkerRange,
+            ShowHostileCreatures = settings.ShowHostileCreatures,
+            ShowNeutralCreatures = settings.ShowNeutralCreatures,
+            ShowPassiveCreatures = settings.ShowPassiveCreatures,
+            ShowCreaturesOnMiniMap = settings.ShowCreaturesOnMiniMap,
+            ShowCreaturesOnLargeMap = settings.ShowCreaturesOnLargeMap,
+            ShowCreatureHeightArrows = settings.ShowCreatureHeightArrows,
+            PlayerArrowColor = settings.PlayerArrowColor,
+            PlayerArrowScale = settings.PlayerArrowScale,
+            ShowChunkGrid = settings.ShowChunkGrid,
+            MapTextScale = settings.MapTextScale,
+            ShowWaypointsInWorld = settings.ShowWaypointsInWorld,
+            ShowWaypointBeams = settings.ShowWaypointBeams,
+            WaypointWorldDistance = settings.WaypointWorldDistance,
+            WaypointLabelMode = settings.WaypointLabelMode,
+            ShowSpawnMarker = settings.ShowSpawnMarker,
+            AutoCaveView = settings.AutoCaveView,
+            MiniMapEnlargeScale = settings.MiniMapEnlargeScale,
+            MiniMapEnlargeToggle = settings.MiniMapEnlargeToggle,
             ExtensionData = extensionData,
         };
+
+        private static global::SurvivalcraftTravelMap.Map.MapLook ParseMapLook(string? value) =>
+            Enum.TryParse<global::SurvivalcraftTravelMap.Map.MapLook>(value, ignoreCase: false, out var parsed)
+            && Enum.IsDefined(parsed)
+                ? parsed
+                : global::SurvivalcraftTravelMap.Map.MapLook.Shaded;
 
         private static global::SurvivalcraftTravelMap.Settings.LargeMapDetail ParseLargeMapDetail(
             string? value) =>

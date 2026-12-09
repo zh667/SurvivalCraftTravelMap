@@ -51,6 +51,39 @@ public sealed class MapViewState
         CaveY = CaveLayer.ClampCenter(y);
     }
 
+    // Set when the player picks surface or cave by hand: the underground state at that moment. The
+    // automatic switch leaves their choice alone until the player goes in or out of a cave.
+    private bool? _chosenWhileUnderground;
+    private bool _lastUnderground;
+
+    /// <summary>The surface or cave button was pressed: hold that choice until the next way in or out.</summary>
+    public void MarkChosenByHand() => _chosenWhileUnderground = _lastUnderground;
+
+    /// <summary>Follows <paramref name="underground"/> (see AutoCaveDetector) unless chosen by hand since.</summary>
+    public void ApplyAutomatic(bool underground, float playerY)
+    {
+        _lastUnderground = underground;
+        if (_chosenWhileUnderground is { } chosen)
+        {
+            if (chosen == underground)
+            {
+                return;
+            }
+
+            _chosenWhileUnderground = null;
+        }
+
+        if (underground && Mode != MapViewMode.Cave)
+        {
+            FollowsPlayerY = true;
+            ShowCave(playerY);
+        }
+        else if (!underground && Mode != MapViewMode.Surface)
+        {
+            ShowSurface();
+        }
+    }
+
     public void UpdatePlayerY(float playerY)
     {
         if (FollowsPlayerY)

@@ -123,6 +123,35 @@ public sealed class TerrainMapSamplerTests
     }
 
     [Fact]
+    public void A_flower_tints_the_ground_under_it_instead_of_painting_its_own_colour()
+    {
+        // In game the grass under a flower is most of what shows; the map used to draw the whole
+        // block pure red, purple or white (colorcheck, 2026-12-07).
+        var source = new FakeTerrainMapSource(topHeight: 65, defaultContent: 20);
+        source.CrossPlantContents.Add(20);
+        for (var z = 0; z < TerrainChunkCoordinate.Size; z++)
+        {
+            for (var x = 0; x < TerrainChunkCoordinate.Size; x++)
+            {
+                source.SetContent(x, 64, z, 2);
+            }
+        }
+
+        var sampler = new TerrainMapSampler(source, CreatePixelData(overrides: new Dictionary<int, BlockPixelData>
+        {
+            [2] = Pixel(2, 100, 80, 60),
+            [20] = Pixel(20, 180, 0, 0),
+        }));
+        var colors = new Rgba32[TerrainChunkCoordinate.PixelCount];
+        var heightShades = new byte[TerrainChunkCoordinate.PixelCount];
+
+        Assert.True(sampler.TrySampleChunk(new TerrainChunkCoordinate(0, 0), colors, heightShades));
+
+        // 30 % flower, 70 % ground.
+        Assert.All(colors, color => Assert.Equal(new Rgba32(124, 56, 42, 255), color));
+    }
+
+    [Fact]
     public void Chunk_commit_seam_keeps_existing_tile_byte_identical_when_mid_chunk_sample_is_transparent()
     {
         var source = new FakeTerrainMapSource(topHeight: 64, defaultContent: 1);
@@ -380,6 +409,56 @@ public sealed class TerrainMapSamplerTests
         Assert.NotEqual(default, first);
         Assert.Empty(source.TemperatureCalls);
         Assert.Empty(source.HumidityCalls);
+    }
+
+    [Fact]
+    public void Modded_content_takes_its_texture_colour_when_the_game_has_one()
+    {
+        var source = new FakeTerrainMapSource(topHeight: 64, defaultContent: 300);
+        source.TextureColors[300] = new Rgba32(90, 70, 50, 255);
+        var sampler = new TerrainMapSampler(source, CreatePixelData());
+
+        Assert.Equal(new Rgba32(90, 70, 50, 255), sampler.Sample(5, 5));
+        Assert.Equal(new Rgba32(90, 70, 50, 255), sampler.SampleContent(300, 5, 64, 5));
+    }
+
+    [Fact]
+    public void Leaves_outside_the_palette_are_tinted_as_the_game_tints_them()
+    {
+        // Poplar leaves (263) have their own colour map; a mod's leaves (301) take the oak's; a mod's
+        // stone (302) keeps its texture colour.
+        var source = new FakeTerrainMapSource(topHeight: 64, defaultContent: 263)
+        {
+            EnvironmentColor = (content, _, _) => content switch
+            {
+                263 => new Rgba32(100, 200, 100, 255),
+                12 => new Rgba32(50, 150, 50, 255),
+                _ => null,
+            },
+        };
+        source.FoliageContents.UnionWith([263, 301]);
+        foreach (var content in new[] { 263, 301, 302 })
+        {
+            source.TextureColors[content] = new Rgba32(128, 128, 128, 255);
+        }
+
+        var sampler = new TerrainMapSampler(source, CreatePixelData());
+
+        Assert.Equal(new Rgba32(50, 100, 50, 255), sampler.Sample(5, 5));
+        source.SetContent(6, 64, 6, 301);
+        Assert.Equal(new Rgba32(25, 75, 25, 255), sampler.Sample(6, 6));
+        source.SetContent(7, 64, 7, 302);
+        Assert.Equal(new Rgba32(128, 128, 128, 255), sampler.Sample(7, 7));
+    }
+
+    [Fact]
+    public void Palette_blocks_ignore_texture_colours()
+    {
+        var source = new FakeTerrainMapSource(topHeight: 64, defaultContent: 7);
+        source.TextureColors[7] = new Rgba32(9, 9, 9, 255);
+        var sampler = new TerrainMapSampler(source, CreatePixelData());
+
+        Assert.Equal(new Rgba32(1, 2, 3, 255), sampler.Sample(5, 5));
     }
 
     [Fact]
@@ -670,6 +749,21 @@ internal sealed class FakeTerrainMapSource(
 
     internal Func<int, int, int, Rgba32?>? EnvironmentColor { get; init; }
 
+    internal Dictionary<int, Rgba32> TextureColors { get; } = [];
+
+    /// <summary>What <see cref="IsChunkSettled"/> answers (the game done with a chunk's load-time snow).</summary>
+    internal bool Settled { get; set; }
+
+    /// <summary>What <see cref="CanHoldSnow"/> answers for every cell.</summary>
+    internal bool HoldsSnow { get; set; }
+
+    public bool IsChunkSettled(TerrainChunkCoordinate chunk) => Settled;
+
+    public bool CanHoldSnow(int x, int y, int z) => HoldsSnow;
+
+    public bool TryGetBlockTextureColor(int content, out Rgba32 color) =>
+        TextureColors.TryGetValue(content, out color);
+
     internal void SetContent(int x, int y, int z, int content) => _contents[(x, y, z)] = content;
 
     internal void SetTopHeight(int x, int z, int height) => _topHeights[(x, z)] = height;
@@ -721,6 +815,22 @@ internal sealed class FakeTerrainMapSource(
 
     public bool IsCrossPlant(int content) => CrossPlantContents.Contains(content);
 
+    internal HashSet<int> FoliageContents { get; } = [];
+
+    internal HashSet<int> TrunkContents { get; } = [];
+
+    public bool IsFoliage(int content) => FoliageContents.Contains(content);
+
+    public bool IsTreeTrunk(int content) => TrunkContents.Contains(content);
+
+    /// <summary>The relief's view of the terrain around a chunk: the same heights, without logging reads.</summary>
+    public bool TryGetSurfaceColumn(int x, int z, out int height, out int emittedLight)
+    {
+        emittedLight = 0;
+        height = _topHeights.GetValueOrDefault((x, z), topHeight);
+        return isReady;
+    }
+
     public bool TryGetEnvironmentColor(
         int content,
         int temperature,
@@ -765,4 +875,42 @@ internal sealed class CountingReadStream(Stream inner) : Stream
     public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
     public override void SetLength(long value) => throw new NotSupportedException();
     public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+}
+
+public sealed class ExplorationSchedulerRecordRequestTests
+{
+    [Fact]
+    public void A_requested_chunk_is_recorded_again_although_explored_until_it_is_recorded()
+    {
+        var scheduler = new TerrainChunkExplorationScheduler();
+        var chunk = new TerrainChunkCoordinate(0, 0);
+        scheduler.ObserveChunks(chunk, [chunk]);
+        scheduler.ReconcileCoverage(_ => true, 8);
+        Assert.Empty(scheduler.GetPendingAttempts(4));
+
+        scheduler.RequestRecord(chunk);
+        scheduler.ReconcileCoverage(_ => true, 8);
+        Assert.Equal([chunk], scheduler.GetPendingAttempts(4));
+
+        scheduler.MarkCompleted(chunk);
+        scheduler.ReconcileCoverage(_ => true, 8);
+        Assert.Empty(scheduler.GetPendingAttempts(4));
+    }
+
+    [Fact]
+    public void A_request_for_a_chunk_out_of_view_waits_until_it_comes_into_view()
+    {
+        var scheduler = new TerrainChunkExplorationScheduler();
+        var near = new TerrainChunkCoordinate(0, 0);
+        var far = new TerrainChunkCoordinate(5, 5);
+        scheduler.ObserveChunks(near, [near]);
+        scheduler.ReconcileCoverage(_ => true, 8);
+
+        scheduler.RequestRecord(far);
+        Assert.Empty(scheduler.GetPendingAttempts(4));
+
+        scheduler.ObserveChunks(far, [far]);
+        scheduler.ReconcileCoverage(_ => true, 8);
+        Assert.Equal([far], scheduler.GetPendingAttempts(4));
+    }
 }

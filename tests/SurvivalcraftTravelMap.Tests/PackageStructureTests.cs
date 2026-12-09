@@ -252,9 +252,13 @@ public sealed class PackageStructureTests
             < IndexOfCode(update, "if (_miniMap is null || _settings is null)"));
 
         AssertCodeContains(exploration, "Terrain.Terrain.AllocatedChunks");
+        // In view: every chunk whose blocks are there (dusk sends them all back to work their light
+        // out); recorded and cave-sampled: the readable ones only.
+        AssertCodeContains(exploration, "SurvivalcraftTerrainMapSource.HoldsContents(chunk.State)");
         AssertCodeContains(exploration, "SurvivalcraftTerrainMapSource.IsSurfaceReadable(chunk.State)");
-        AssertCodeContains(exploration, ".OrderBy(chunk => DistanceSquared(chunk, center))");
-        AssertCodeContains(exploration, "_explorationScheduler.ObserveChunks(center, _cachedLoadedChunks);");
+        AssertCodeContains(exploration, ".OrderBy(chunk => DistanceSquared(chunk.Coordinate, center))");
+        AssertCodeContains(exploration, ".Where(chunk => chunk.Readable)");
+        AssertCodeContains(exploration, "_explorationScheduler.ObserveChunks(center, held.Select(chunk => chunk.Coordinate).ToArray());");
         AssertCodeDoesNotContain(exploration, "_settings.MiniMapSize");
         AssertCodeDoesNotContain(exploration, "_settings.MiniMapBlocksPerPixel");
         AssertCodeContains(exploration, "_explorationScheduler.ReconcileCoverage(");
@@ -268,7 +272,7 @@ public sealed class PackageStructureTests
             "_explorationScheduler.GetPendingAttempts(MaximumChunkAttemptsPerFrame)",
             "bounded pending snapshot");
         Assert.True(
-            IndexOfCode(exploration, "_explorationScheduler.ObserveChunks(center, _cachedLoadedChunks);")
+            IndexOfCode(exploration, "_explorationScheduler.ObserveChunks(center, held.Select(chunk => chunk.Coordinate).ToArray());")
             < IndexOfCode(
                 exploration,
                 "foreach (var chunk in _explorationScheduler.GetPendingAttempts(MaximumChunkAttemptsPerFrame))"));
@@ -299,12 +303,20 @@ public sealed class PackageStructureTests
         var recordedBranch = ExtractBraceBlock(
             attemptLoop,
             "if (result == ExplorationRecordResult.Recorded)");
+        var unchangedBranch = ExtractBraceBlock(
+            attemptLoop,
+            "else if (result == ExplorationRecordResult.Unchanged)");
         var exceptionHandler = ExtractBraceBlock(attemptLoop, "catch (Exception exception)");
 
         AssertCodeContains(attemptLoop, "try");
         AssertCodeContains(attemptLoop, "_explorationRecorder.RecordChunk(chunk)");
         AssertCodeContains(recordedBranch, "_explorationScheduler.MarkCompleted(chunk);");
-        Assert.Equal(1, CountOccurrences(exploration, "MarkCompleted("));
+        AssertCodeContains(recordedBranch, "_reliefBaker?.MarkRecorded(chunk);");
+
+        // A chunk sampled again and found as stored is done too, with no light to work out again.
+        AssertCodeContains(unchangedBranch, "_explorationScheduler.MarkCompleted(chunk);");
+        AssertCodeDoesNotContain(unchangedBranch, "MarkRecorded");
+        Assert.Equal(2, CountOccurrences(exploration, "MarkCompleted("));
         AssertCodeContains(attemptLoop, "result == ExplorationRecordResult.Pressure");
         AssertCodeContains(attemptLoop, "pressured = true;");
 
@@ -394,7 +406,7 @@ public sealed class PackageStructureTests
         AssertCodeContains(positioning, "var guiSize = Player.GuiWidget.ActualSize;");
         AssertCodeContains(
             positioning,
-            "var positions = TravelMapOverlayLayout.PlaceHud(new Vector2(guiSize.X, guiSize.Y), _settings.MiniMapSize, _settings.MiniMapAnchorX, _settings.MiniMapAnchorY);");
+            "var positions = TravelMapOverlayLayout.PlaceHud(new Vector2(guiSize.X, guiSize.Y), _miniMap?.EffectiveSize ?? _settings.MiniMapSize, _settings.MiniMapAnchorX, _settings.MiniMapAnchorY);");
         Assert.Equal(1, CountOccurrences(positioning, "TravelMapOverlayLayout.PlaceHud("));
         AssertCodeContains(positioning, "positions.MiniMap");
         AssertCodeContains(positioning, "positions.TeleportButton");

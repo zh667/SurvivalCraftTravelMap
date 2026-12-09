@@ -62,14 +62,37 @@ public sealed class MiniMapCombatInputTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Engine_touch_tap_opens_map_without_mouse_cursor(bool hasDeath)
+    public void Engine_touch_release_opens_map_without_mouse_cursor(bool hasDeath)
     {
         using var fixture = new InputFixture(cursorVisible: false, hasDeath);
-        fixture.Input.Tap = new Vector2(80f);
+        fixture.Input.Click = new Segment2(new Vector2(80f), new Vector2(81f));
         fixture.Map.Update();
         Assert.Equal(hasDeath ? 0 : 1, fixture.Opened);
         Assert.Equal(hasDeath ? 1 : 0, fixture.LocatedDeath);
-        Assert.Null(fixture.Input.Tap);
+        Assert.Null(fixture.Input.Click);
+    }
+
+    [Fact]
+    public void The_press_alone_does_not_open_the_map_so_it_can_become_a_long_press()
+    {
+        // The game reports Tap the moment a finger lands (WidgetInput.UpdateInputFromTouch).
+        using var fixture = new InputFixture(cursorVisible: false);
+        fixture.Input.Tap = new Vector2(80f);
+        fixture.Map.Update();
+        Assert.Equal(0, fixture.Opened);
+        Assert.False(fixture.Map.TouchEnlarged);
+    }
+
+    [Fact]
+    public void A_hold_without_a_finger_on_the_map_does_not_enlarge_it()
+    {
+        // A mouse hold over the map is mining with a hidden cursor resting there.
+        using var fixture = new InputFixture(cursorVisible: false);
+        fixture.Input.Hold = new Vector2(80f);
+        fixture.Input.HoldTime = 1f;
+        fixture.Map.Update();
+        Assert.False(fixture.Map.TouchEnlarged);
+        Assert.Equal(0, fixture.Opened);
     }
 
     [Fact]
@@ -77,10 +100,10 @@ public sealed class MiniMapCombatInputTests
     {
         using var fixture = new InputFixture(cursorVisible: true, blocked: true);
         fixture.SetLeftClick();
-        fixture.Input.Tap = new Vector2(80f);
+        fixture.Input.Click = new Segment2(new Vector2(80f), new Vector2(81f));
         fixture.Map.Update();
         Assert.Equal(0, fixture.Opened);
-        Assert.NotNull(fixture.Input.Tap);
+        Assert.NotNull(fixture.Input.Click);
         Assert.True(fixture.Input.IsMouseButtonDownOnce(MouseButton.Left));
     }
 

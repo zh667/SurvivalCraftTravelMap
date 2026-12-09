@@ -12,6 +12,9 @@ public sealed record BlockPixelData(
     public const int MaximumBlockIndex = 256;
     public const int RequiredEntryCount = MaximumBlockIndex - MinimumBlockIndex + 1;
 
+    /// <summary>Blocks the biome colours (grass, leaves, water), whose textures are grey.</summary>
+    public static IReadOnlyList<int> EnvironmentTintedContents { get; } = [8, 12, 13, 14, 18, 19, 225, 256];
+
     public static IReadOnlyDictionary<int, BlockPixelData> LoadDictionary(Stream json)
     {
         ArgumentNullException.ThrowIfNull(json);

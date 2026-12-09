@@ -11,6 +11,7 @@ public sealed class TravelMapModLoader : ModLoader
         TravelMapStartup.EnsureInitialized(
             packageName => ModsManager.GetModEntity(packageName, out _),
             message => Engine.Log.Warning($"[TravelMap] {message}"));
+        RefreshRateRescue.Install();
     }
 }
 

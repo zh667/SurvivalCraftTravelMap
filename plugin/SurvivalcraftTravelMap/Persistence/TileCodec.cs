@@ -18,7 +18,11 @@ public static class TileCodec
     // Version 5 (2.9.0) appends a 2-byte little-endian mask of chunks whose height shades are
     // still the mirrored pre-2.9.0 values (see MapTile.IsChunkShadeCurrent). Its shades are lit
     // from world +X / +Z; versions 1-4 were lit from world -X / -Z.
-    private const byte CurrentVersion = 5;
+    private const byte StaleShadeVersion = 5;
+
+    // Version 6 (2.9.1) appends MapRelief.ByteCount bytes per pixel after the stale-shade mask:
+    // height, sun, sky, water depth, glow and block for the light-and-shade and oblique views.
+    private const byte CurrentVersion = 6;
     private const int StaleShadeMaskLength = sizeof(ushort);
     private const int MagicLength = 4;
     private const int HeaderLength = MagicLength + 1 + sizeof(int) + sizeof(int);
@@ -27,10 +31,15 @@ public static class TileCodec
         HeaderLength + MapTile.ExploredByteCount + MapTile.ColorByteCount + ChecksumLength;
     private const int HeightShadePayloadLength = PaletteOnlyPayloadLength + MapTile.HeightShadeByteCount;
     private const int SeasonPayloadLength = HeightShadePayloadLength + MapTile.SeasonByteCount;
-    private const int CurrentPayloadLength = SeasonPayloadLength + StaleShadeMaskLength;
+    private const int StaleShadePayloadLength = SeasonPayloadLength + StaleShadeMaskLength;
+    private const int ProvisionalReliefMaskLength = sizeof(ushort);
+    private const int CurrentPayloadLength =
+        StaleShadePayloadLength + MapTile.ReliefByteCount + ProvisionalReliefMaskLength;
     private const int SeasonOffset =
         HeaderLength + MapTile.ExploredByteCount + MapTile.ColorByteCount + MapTile.HeightShadeByteCount;
     private const int StaleShadeMaskOffset = SeasonOffset + MapTile.SeasonByteCount;
+    private const int ReliefOffset = StaleShadeMaskOffset + StaleShadeMaskLength;
+    private const int ProvisionalReliefMaskOffset = ReliefOffset + MapTile.ReliefByteCount;
     private static readonly byte[] Magic = Encoding.ASCII.GetBytes("SCTM");
 
     public static void Write(Stream destination, MapTile tile)
@@ -52,6 +61,10 @@ public static class TileCodec
         BinaryPrimitives.WriteUInt16LittleEndian(
             payload.AsSpan(StaleShadeMaskOffset, StaleShadeMaskLength),
             tile.StaleShadeChunks);
+        tile.CopyReliefTo(payload.AsSpan(ReliefOffset, MapTile.ReliefByteCount));
+        BinaryPrimitives.WriteUInt16LittleEndian(
+            payload.AsSpan(ProvisionalReliefMaskOffset, ProvisionalReliefMaskLength),
+            tile.ProvisionalReliefChunks);
 
         var checksumOffset = CurrentPayloadLength - ChecksumLength;
         SHA256.HashData(payload.AsSpan(MagicLength, checksumOffset - MagicLength), payload.AsSpan(checksumOffset));
@@ -107,6 +120,7 @@ public static class TileCodec
             and not PaletteOnlyVersion
             and not HeightShadeVersion
             and not SeasonVersion
+            and not StaleShadeVersion
             and not CurrentVersion)
         {
             throw new InvalidDataException($"Unsupported tile version {version}.");
@@ -115,6 +129,7 @@ public static class TileCodec
         var expectedPayloadLength = version switch
         {
             CurrentVersion => CurrentPayloadLength,
+            StaleShadeVersion => StaleShadePayloadLength,
             SeasonVersion => SeasonPayloadLength,
             HeightShadeVersion => HeightShadePayloadLength,
             _ => PaletteOnlyPayloadLength,
@@ -156,7 +171,7 @@ public static class TileCodec
             : new byte[MapTile.SeasonByteCount];
 
         ushort staleShadeChunks = 0;
-        if (version == CurrentVersion)
+        if (version >= StaleShadeVersion)
         {
             staleShadeChunks = BinaryPrimitives.ReadUInt16LittleEndian(
                 payload.AsSpan(StaleShadeMaskOffset, StaleShadeMaskLength));
@@ -170,7 +185,16 @@ public static class TileCodec
             staleShadeChunks = GetExploredChunks(explored, colors);
         }
 
-        return new MapTile(tileX, tileZ, explored, colors, heightShades, seasons, staleShadeChunks);
+        // Tiles written before 2.9.1 have no relief: they draw flat until the player passes by and
+        // the area is recorded again.
+        var relief = version >= CurrentVersion
+            ? payload.AsSpan(ReliefOffset, MapTile.ReliefByteCount).ToArray()
+            : new byte[MapTile.ReliefByteCount];
+        var provisionalRelief = version >= CurrentVersion
+            ? BinaryPrimitives.ReadUInt16LittleEndian(payload.AsSpan(ProvisionalReliefMaskOffset, ProvisionalReliefMaskLength))
+            : (ushort)0;
+
+        return new MapTile(tileX, tileZ, explored, colors, heightShades, seasons, staleShadeChunks, relief, provisionalRelief);
     }
 
     /// <summary>

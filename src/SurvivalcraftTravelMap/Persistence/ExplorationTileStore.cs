@@ -18,6 +18,10 @@ public sealed class ExplorationTileStore
     private const int KnownTileSuperCellSize = 16;
     private readonly Dictionary<SuperCellKey, HashSet<TileKey>> _knownTileGrid = [];
     private readonly Dictionary<TileKey, long> _tileMutationVersions = [];
+
+    // MapTile.LoadedChunks of every tile with any, so a tile dropped from the cache and read again
+    // still shows its loaded chunks as recorded. Never saved.
+    private readonly Dictionary<TileKey, ushort> _loadedChunks = [];
     private readonly Func<string, MapTile, CancellationToken, Task> _writeTile;
     private readonly bool _mirrorLegacyHeightShades;
     private long _tileMaterializations;
@@ -390,6 +394,46 @@ public sealed class ExplorationTileStore
         return tile.IsRegionFullySeasonTracked(x, z, width, height);
     }
 
+    public bool IsRegionFullyReliefTracked(
+        int tileX,
+        int tileZ,
+        int x,
+        int z,
+        int width,
+        int height)
+    {
+        MapTile.ValidateRegion(x, z, width, height);
+        var key = new TileKey(tileX, tileZ);
+        MapTile tile;
+        lock (_sync)
+        {
+            if (!_knownTiles.Contains(key))
+            {
+                return false;
+            }
+
+            if (_cache.TryGetValue(key, out var cached))
+            {
+                Touch(cached);
+                tile = cached.Tile;
+            }
+            else
+            {
+                if (!MakeRoomForNewEntry())
+                {
+                    return false;
+                }
+
+                tile = Load(key);
+                var node = _lru.AddFirst(key);
+                _cache.Add(key, new CacheEntry(tile, node));
+                TrimCleanEntries();
+            }
+        }
+
+        return tile.IsRegionFullyReliefTracked(x, z, width, height);
+    }
+
     /// <summary>
     /// False while the chunk at local pixel (<paramref name="x"/>, <paramref name="z"/>) of a known
     /// tile still shows mirrored pre-2.9.0 height shades. Unknown tiles count as current (there is
@@ -429,6 +473,42 @@ public sealed class ExplorationTileStore
         }
 
         return tile.IsChunkShadeCurrent(x, z);
+    }
+
+    /// <summary>True while the chunk at local pixel (x, z) of a known tile has relief worked out without all its neighbours.</summary>
+    public bool IsChunkReliefProvisional(int tileX, int tileZ, int x, int z)
+    {
+        MapTile.ValidateRegion(x, z, 1, 1);
+        var key = new TileKey(tileX, tileZ);
+        MapTile tile;
+        lock (_sync)
+        {
+            if (!_knownTiles.Contains(key))
+            {
+                return false;
+            }
+
+            if (_cache.TryGetValue(key, out var cached))
+            {
+                Touch(cached);
+                tile = cached.Tile;
+            }
+            else
+            {
+                if (!MakeRoomForNewEntry())
+                {
+                    // Cannot look now; the caller asks again later.
+                    return false;
+                }
+
+                tile = Load(key);
+                var node = _lru.AddFirst(key);
+                _cache.Add(key, new CacheEntry(tile, node));
+                TrimCleanEntries();
+            }
+        }
+
+        return tile.IsChunkReliefProvisional(x, z);
     }
 
     public MapTile GetOrLoad(int tileX, int tileZ)
@@ -487,6 +567,65 @@ public sealed class ExplorationTileStore
         }
     }
 
+    /// <summary>Whether the chunk at local pixel (x, z) is marked held loaded (<see cref="MapTile.SetChunkLoaded"/>).</summary>
+    public bool IsChunkLoaded(int tileX, int tileZ, int x, int z)
+    {
+        var bit = 1 << MapTile.GetChunkBit(x, z);
+        lock (_sync)
+        {
+            return _loadedChunks.TryGetValue(new TileKey(tileX, tileZ), out var loaded) && (loaded & bit) != 0;
+        }
+    }
+
+    /// <summary>
+    /// Marks the chunk at local pixel (x, z) held loaded by the game or let go
+    /// (<see cref="MapTile.SetChunkLoaded"/>); the map is drawn again only where that shows.
+    /// </summary>
+    public TileMutationAdmission SetChunkLoaded(int tileX, int tileZ, int x, int z, bool loaded)
+    {
+        var bit = (ushort)(1 << MapTile.GetChunkBit(x, z));
+        return loaded ? SetChunksLoaded(tileX, tileZ, bit, 0) : SetChunksLoaded(tileX, tileZ, 0, bit);
+    }
+
+    /// <summary>
+    /// Marks chunks of one tile held loaded (<paramref name="loaded"/>) and let go
+    /// (<paramref name="letGo"/>) in one change, so the tile is drawn again at most once.
+    /// </summary>
+    public TileMutationAdmission SetChunksLoaded(int tileX, int tileZ, ushort loaded, ushort letGo)
+    {
+        var key = new TileKey(tileX, tileZ);
+        lock (_sync)
+        {
+            if (!_cache.ContainsKey(key) && !_knownTiles.Contains(key))
+            {
+                // Nothing recorded there: no tile to load. Remember the marks for when one is made.
+                var next = (ushort)((_loadedChunks.GetValueOrDefault(key) | loaded) & ~letGo);
+                if (next != 0)
+                {
+                    _loadedChunks[key] = next;
+                }
+                else
+                {
+                    _loadedChunks.Remove(key);
+                }
+
+                return TileMutationAdmission.Acquired;
+            }
+        }
+
+        if (TryAcquireMutation(tileX, tileZ, out var lease) != TileMutationAdmission.Acquired)
+        {
+            return TileMutationAdmission.Pressure;
+        }
+
+        using (lease!)
+        {
+            lease.Unchanged = !lease.Tile.SetChunksLoaded(loaded, letGo);
+        }
+
+        return TileMutationAdmission.Acquired;
+    }
+
     public TileMutationAdmission TryAcquireMutation(
         int tileX,
         int tileZ,
@@ -516,9 +655,15 @@ public sealed class ExplorationTileStore
             }
 
             entry.PinCount++;
+            var wasDirty = entry.IsDirty;
             SetDirty(entry);
+            var generation = entry.Generation;
             TrimCleanEntries();
-            lease = new MutationLease(entry.Tile, () => CompleteMutation(key, entry));
+            MutationLease? created = null;
+            created = new MutationLease(
+                entry.Tile,
+                () => CompleteMutation(key, entry, created!.Unchanged, wasDirty, generation));
+            lease = created;
             return TileMutationAdmission.Acquired;
         }
     }
@@ -633,14 +778,33 @@ public sealed class ExplorationTileStore
 
     private MapTile Load(TileKey key)
     {
+        var tile = LoadFromDisk(key);
+        lock (_sync)
+        {
+            if (_loadedChunks.TryGetValue(key, out var loaded))
+            {
+                tile.RestoreLoadedChunks(loaded);
+            }
+        }
+
+        return tile;
+    }
+
+    private MapTile LoadFromDisk(TileKey key)
+    {
         _tileMaterializations++;
         _fileProbeCount++;
         var path = GetPath(key);
         if (!File.Exists(path))
         {
-            // Not rewritten since 2.9.0: fall back to the 2.8.x file, then to the pre-2.8 one.
-            // Both stay on disk untouched so a downgrade still finds the map it had.
-            path = GetSeasonFormatPath(key);
+            // Not rewritten since 2.9.1: fall back to the 2.9.0 file, then the 2.8.x one, then the
+            // pre-2.8 one. All stay on disk untouched so a downgrade still finds the map it had.
+            path = GetStaleShadeFormatPath(key);
+            if (!File.Exists(path))
+            {
+                path = GetSeasonFormatPath(key);
+            }
+
             if (!File.Exists(path))
             {
                 path = GetLegacyPath(key);
@@ -680,6 +844,10 @@ public sealed class ExplorationTileStore
             {
                 name = name[..^CurrentFormatSuffix.Length];
             }
+            else if (name.EndsWith(StaleShadeFormatSuffix, StringComparison.Ordinal))
+            {
+                name = name[..^StaleShadeFormatSuffix.Length];
+            }
             else if (name.EndsWith(SeasonFormatSuffix, StringComparison.Ordinal))
             {
                 name = name[..^SeasonFormatSuffix.Length];
@@ -700,18 +868,23 @@ public sealed class ExplorationTileStore
     }
 
     /// <summary>
-    /// Tiles are written as <c>x_z.v5.sctm</c> (codec version 5, 2.9.0: relief lit from the
-    /// screen's top-left plus the re-record mask). 2.8.x wrote <c>x_z.v4.sctm</c> and versions up
+    /// Tiles are written as <c>x_z.v6.sctm</c> (codec version 6, 2.9.1: per-pixel relief). 2.9.0
+    /// wrote <c>x_z.v5.sctm</c> (relief shades lit from the screen's top-left plus the re-record
+    /// mask), 2.8.x <c>x_z.v4.sctm</c> and versions up
     /// to 2.7.x <c>x_z.sctm</c>; each reads only its own name and would quarantine a codec
     /// version it does not know as corrupt, so a newer format never replaces an older file: an
     /// older build simply does not see the newer files (their name does not parse as tile
     /// coordinates there) and keeps the map it had.
     /// </summary>
-    private const string CurrentFormatSuffix = ".v5";
+    private const string CurrentFormatSuffix = ".v6";
+    private const string StaleShadeFormatSuffix = ".v5";
     private const string SeasonFormatSuffix = ".v4";
 
     private string GetPath(TileKey key) =>
         Path.Combine(_directory, $"{key.X}_{key.Z}{CurrentFormatSuffix}.sctm");
+
+    private string GetStaleShadeFormatPath(TileKey key) =>
+        Path.Combine(_directory, $"{key.X}_{key.Z}{StaleShadeFormatSuffix}.sctm");
 
     private string GetSeasonFormatPath(TileKey key) =>
         Path.Combine(_directory, $"{key.X}_{key.Z}{SeasonFormatSuffix}.sctm");
@@ -731,10 +904,34 @@ public sealed class ExplorationTileStore
         Touch(entry);
     }
 
-    private void CompleteMutation(TileKey key, CacheEntry entry)
+    private void CompleteMutation(TileKey key, CacheEntry entry, bool unchanged, bool wasDirty, long generation)
     {
         lock (_sync)
         {
+            var loaded = entry.Tile.LoadedChunks;
+            if (loaded != 0)
+            {
+                _loadedChunks[key] = loaded;
+            }
+            else
+            {
+                _loadedChunks.Remove(key);
+            }
+
+            if (unchanged)
+            {
+                // Nothing was written: the map need not be drawn again, nor the tile saved again,
+                // unless something else changed it meanwhile.
+                if (!wasDirty && entry.Generation == generation)
+                {
+                    entry.IsDirty = false;
+                }
+
+                entry.PinCount--;
+                TrimCleanEntries();
+                return;
+            }
+
             SetDirty(entry);
             AddKnownTile(key);
             _mutationVersion++;
@@ -826,6 +1023,9 @@ public sealed class ExplorationTileStore
         }
 
         public MapTile Tile { get; }
+
+        /// <summary>Set when the holder found nothing to change (<see cref="MapTile.SetRegion"/> returned false).</summary>
+        public bool Unchanged { get; set; }
 
         public void Dispose()
         {

@@ -99,7 +99,7 @@ public sealed class MiniMapTerrainTextureTests
         var uploaded = model.Update(source, transform, 0f, 0.0);
 
         Assert.True(uploaded);
-        Assert.Equal(new Rgba32(10, 200, 30, 255), GetPixelAtWorld(model, 0, 0));
+        Assert.Equal(TestColors.Graded(new Rgba32(10, 200, 30, 255)), GetPixelAtWorld(model, 0, 0));
     }
 
     [Fact]
@@ -148,7 +148,7 @@ public sealed class MiniMapTerrainTextureTests
         // After the reset frame the player-centered texel must already be filled even though
         // most cells are still pending.
         Assert.True(model.DirtyCellCount > 0);
-        Assert.Equal(source.Color, GetPixelAtWorld(model, 0, 0));
+        Assert.Equal(TestColors.Graded(source.Color), GetPixelAtWorld(model, 0, 0));
     }
 
     [Fact]
@@ -180,7 +180,7 @@ public sealed class MiniMapTerrainTextureTests
         Assert.True(uploaded);
         var expectedTime = time;
         FillCompletely(model, source, transform, ref expectedTime);
-        Assert.Equal(new Rgba32(200, 10, 10, 255), GetPixelAtWorld(model, 0, 0));
+        Assert.Equal(TestColors.Graded(new Rgba32(200, 10, 10, 255)), GetPixelAtWorld(model, 0, 0));
     }
 
     [Fact]
@@ -220,7 +220,7 @@ public sealed class MiniMapTerrainTextureTests
         model.Update(source, moved, 0f, time);
         FillCompletely(model, source, moved, ref time);
 
-        Assert.Equal(new Rgba32(60, 120, 60, 255), GetPixelAtWorld(model, 0, 0));
+        Assert.Equal(TestColors.Graded(new Rgba32(60, 120, 60, 255)), GetPixelAtWorld(model, 0, 0));
         var refilledTexels = source.PixelReads - readsAfterFill;
         var totalTexels = model.TextureSize * (long)model.TextureSize;
         Assert.True(
@@ -260,7 +260,7 @@ public sealed class MiniMapTerrainTextureTests
         model.Update(source, transform, 0f, time);
         FillCompletely(model, source, transform, ref time);
         var flat = GetPixelAtWorld(model, 0, 0);
-        Assert.Equal(source.Color, flat);
+        Assert.Equal(TestColors.Graded(source.Color), flat);
 
         time += 1.0;
         model.Update(source, transform, 1f, time);
@@ -354,22 +354,116 @@ public sealed class MiniMapTerrainTextureTests
     public void Large_map_options_resolve_one_texel_per_screen_pixel_at_the_default_zoom()
     {
         // A phone lays out the UI at ~850 units wide whatever its physical resolution, and the
-        // large map defaults to 2 blocks per unit. One texel per unit is the whole point of the
-        // Standard tier, so guard it.
+        // large map defaults to 2 blocks per unit: a 2-block texel is one screen pixel there.
         var transform = new MapTransform(Vector2.Zero, 2f, new Vector2(850f, 478f));
         var model = CreateLargeMapModel();
 
         model.Update(new TexturePixelSource(), transform, 0f, 0.0);
 
         Assert.Equal(2, model.TexelBlocks);
-        Assert.Equal(1_024, model.TextureSize);
         Assert.True(
             model.SpanBlocks >= 850 * 2,
             $"domain spans {model.SpanBlocks} blocks, short of the 1700-block viewport");
+        Assert.True(model.SpanBlocksZ >= 478 * 2, $"domain spans {model.SpanBlocksZ} blocks down");
+
+        // Fitted to the wide viewport rather than a square of its long side.
+        Assert.True(model.TextureHeight < model.TextureSize);
+    }
+
+    [Theory]
+    [InlineData(1f, 1_280f, 700f, 1f)]
+    [InlineData(1.29f, 1_190f, 600f, 1f)]
+    [InlineData(2f, 960f, 520f, 1f)]
+
+    // 2550 x 1140 screen pixels are past the High tier's texel budget at a texel a pixel: the
+    // texels grow instead (A_screen_too_big_for_the_tier_gets_bigger_texels_not_a_bigger_buffer).
+    [InlineData(3f, 850f, 380f, 1.41f)]
+    public void Zooming_the_large_map_never_shows_a_texel_bigger_than_a_screen_pixel(float scale, float width, float height, float cap)
+    {
+        // The map used to step between 1.3 and 2.6 screen pixels a texel as it was zoomed, sharp at
+        // some zooms and blocky at others (isolated zoom run, 2026-12-07); the reference map keeps
+        // one look throughout. The buffer is sized once by the screen; a zoom only changes the texel.
+        var model = CreateLargeMapModel(LargeMapDetail.High);
+        model.LookSource = static () => MapLook.Shaded;
+        model.ScreenPixelsPerUnit = scale;
+        var source = new TexturePixelSource();
+        var sizes = new HashSet<(int, int)>();
+        var time = 0.0;
+        for (var bpp = 0.25f / scale; bpp <= 32f; bpp *= 1.19f)
+        {
+            var transform = new MapTransform(Vector2.Zero, bpp, new Vector2(width, height));
+            for (var frame = 0; frame < 3; frame++)
+            {
+                time += 1.0;
+                model.Update(source, transform, 0f, time);
+            }
+
+            var perTexel = model.ScreenPixelsPerTexel(bpp);
+            if (model.TexelsPerBlock < MiniMapTerrainTextureModel.MaxDetailTexelsPerBlock)
+            {
+                // At most a screen pixel, so a zoomed-out map is only ever shrunk (mipmapped), never
+                // magnified (2026-12-08); between half that and that.
+                Assert.InRange(perTexel, cap / 2f, cap * 1.0001f);
+            }
+
+            Assert.True(model.SpanBlocks >= width * bpp, $"at {bpp}: {model.SpanBlocks} across");
+            Assert.True(model.SpanBlocksZ >= height * bpp, $"at {bpp}: {model.SpanBlocksZ} down");
+            sizes.Add((model.TextureSize, model.TextureHeight));
+        }
+
+        Assert.Single(sizes);
+        Assert.True(model.TextureSize * model.TextureHeight <= 9_000_000);
     }
 
     [Fact]
-    public void Not_covering_rotation_buys_a_sharper_texel_than_the_mini_map_settings_would()
+    public void A_screen_too_big_for_the_tier_gets_bigger_texels_not_a_bigger_buffer()
+    {
+        var model = CreateLargeMapModel(LargeMapDetail.PowerSaver);
+        model.ScreenPixelsPerUnit = 2f;
+        var transform = new MapTransform(Vector2.Zero, 1f, new Vector2(1_920f, 1_000f));
+        model.Update(new TexturePixelSource(), transform, 0f, 0.0);
+
+        Assert.True(model.TextureSize * model.TextureHeight <= 1_200_000);
+        Assert.True(model.SpanBlocks >= 1_920);
+        Assert.True(model.SpanBlocksZ >= 1_000);
+    }
+
+    [Fact]
+    public void A_phone_holds_a_quarter_of_the_texels_for_texels_up_to_two_screen_pixels()
+    {
+        // The user, 2026-12-07: the phone's large map took some 60 MB at 1.41 pixels a texel. The
+        // computer's texels went down to a screen pixel on 2026-12-08 (mipmaps); the phone's stay.
+        var transform = new MapTransform(Vector2.Zero, 4f, new Vector2(600f, 300f));
+        MiniMapTerrainTextureModel Model(bool phone)
+        {
+            var model = CreateLargeMapModel(options: MiniMapTerrainTextureOptions.ForLargeMap(LargeMapDetail.Standard, phone));
+            model.ScreenPixelsPerUnit = 2.4f;
+            model.Update(new TexturePixelSource(), transform, 0f, 0.0);
+            return model;
+        }
+
+        var computer = Model(phone: false);
+        var phone = Model(phone: true);
+        var ratio = (phone.TextureSize * (double)phone.TextureHeight) / (computer.TextureSize * (double)computer.TextureHeight);
+        Assert.InRange(ratio, 0.2, 0.4);
+        Assert.InRange(phone.ScreenPixelsPerTexel(4f), 1f, 2f);
+        Assert.True(computer.ScreenPixelsPerTexel(4f) <= 1.0001f);
+        Assert.True(phone.SpanBlocks >= 2_400 && phone.SpanBlocksZ >= 1_200);
+    }
+
+    [Theory]
+    [InlineData(1.6f, 0f, true)]
+    [InlineData(1.5f, 0f, true)]
+    [InlineData(1.41f, 0f, false)]
+    [InlineData(0.8f, 0f, false)]
+    [InlineData(3f, 0.4f, false)]
+    public void Texels_stay_crisp_only_when_shown_at_least_one_and_a_half_pixels_across(float perTexel, float rotation, bool crisp) =>
+        Assert.Equal(
+            crisp ? MapSurfaceWidget.TerrainSampler.Crisp : MapSurfaceWidget.TerrainSampler.Smooth,
+            MapSurfaceWidget.TerrainSampling(perTexel, rotation));
+
+    [Fact]
+    public void A_rotating_viewport_costs_a_bigger_square_buffer_not_a_coarser_texel()
     {
         var transform = new MapTransform(Vector2.Zero, 2f, new Vector2(850f, 478f));
         var options = MiniMapTerrainTextureOptions.ForLargeMap(LargeMapDetail.Standard);
@@ -383,7 +477,9 @@ public sealed class MiniMapTerrainTextureTests
         unrotated.Update(new TexturePixelSource(), transform, 0f, 0.0);
         rotating.Update(new TexturePixelSource(), transform, 0f, 0.0);
 
-        Assert.True(unrotated.TexelBlocks < rotating.TexelBlocks);
+        Assert.Equal(unrotated.TexelBlocks, rotating.TexelBlocks);
+        Assert.Equal(rotating.TextureSize, rotating.TextureHeight);
+        Assert.True(rotating.TextureSize * rotating.TextureHeight > unrotated.TextureSize * unrotated.TextureHeight);
     }
 
     [Fact]
@@ -405,10 +501,10 @@ public sealed class MiniMapTerrainTextureTests
         // showing up as a mostly empty screen while a large buffer fills.
         Assert.Equal(0, model.EmptyCellCount);
         Assert.True(model.DirtyCellCount > 0);
-        Assert.Equal(source.Color, GetPixelAtWorld(model, 0, 0));
+        Assert.Equal(TestColors.Graded(source.Color), GetPixelAtWorld(model, 0, 0));
 
         var farCornerX = model.OriginX + model.SpanBlocks - model.TexelBlocks;
-        Assert.Equal(source.Color, GetPixelAtWorld(model, farCornerX, model.OriginZ));
+        Assert.Equal(TestColors.Graded(source.Color), GetPixelAtWorld(model, farCornerX, model.OriginZ));
     }
 
     [Fact]
@@ -451,7 +547,7 @@ public sealed class MiniMapTerrainTextureTests
 
         time += 1.0;
         model.Update(source, transform, 0f, time);
-        Assert.Equal(new Rgba32(9, 9, 9, 255), GetPixelAtWorld(model, 0, 0));
+        Assert.Equal(TestColors.Graded(new Rgba32(9, 9, 9, 255)), GetPixelAtWorld(model, 0, 0));
     }
 
     [Fact]
@@ -513,13 +609,14 @@ public sealed class MiniMapTerrainTextureTests
         }
 
         Assert.Equal(0, model.EmptyCellCount);
-        var carried = source.Color;
+        var carried = TestColors.Graded(source.Color);
         var texelBlocksBefore = model.TexelBlocks;
 
         // Zoom out far enough that the old domain cannot cover the viewport: the rebuild is not
         // deferred, and it must arrive with the previous terrain minified into it rather than with
         // a blank buffer that then has to be repainted from scratch.
         source.Color = new Rgba32(1, 2, 3, 255);
+        source.BumpVersion();
         var zoomedOut = new MapTransform(Vector2.Zero, 4f, new Vector2(850f, 478f));
         time += 1.0;
         model.Update(source, zoomedOut, 0f, time);
@@ -538,7 +635,7 @@ public sealed class MiniMapTerrainTextureTests
             model.Update(source, zoomedOut, 0f, time);
         }
 
-        Assert.Equal(new Rgba32(1, 2, 3, 255), GetPixelAtWorld(model, 0, 0));
+        Assert.Equal(TestColors.Graded(new Rgba32(1, 2, 3, 255)), GetPixelAtWorld(model, 0, 0));
     }
 
     [Fact]
@@ -659,7 +756,7 @@ public sealed class MiniMapTerrainTextureTests
                 uploads++;
 
                 // Reading the buffer is only ever safe on a frame that asked for an upload.
-                Assert.Equal(model.TextureSize * model.TextureSize, model.Pixels.Length);
+                Assert.Equal(model.TextureSize * model.TextureHeight, model.Pixels.Length);
             }
 
             if (model.DirtyCellCount == 0)
@@ -672,7 +769,7 @@ public sealed class MiniMapTerrainTextureTests
 
         Assert.Equal(0, model.DirtyCellCount);
         Assert.True(uploads > 0, "the map was never handed to the GPU");
-        Assert.Equal(source.Color, GetPixelAtWorld(model, 0, 0));
+        Assert.Equal(TestColors.Graded(source.Color), GetPixelAtWorld(model, 0, 0));
     }
 
     [Fact]
@@ -767,7 +864,7 @@ public sealed class MiniMapTerrainTextureTests
         var texelX = (int)((worldX - model.OriginX) / model.TexelBlocks);
         var texelZ = (int)((worldZ - model.OriginZ) / model.TexelBlocks);
         Assert.InRange(texelX, 0, model.TextureSize - 1);
-        Assert.InRange(texelZ, 0, model.TextureSize - 1);
+        Assert.InRange(texelZ, 0, model.TextureHeight - 1);
         return model.Pixels[(texelZ * model.TextureSize) + texelX];
     }
 }

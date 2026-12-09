@@ -8,6 +8,7 @@ upgrade-old / upgrade-new: run upgrade-old (plugin edition: with an older packag
 with the current package, the lab cannot load next to an older build there), then upgrade-new with the current one; both
 use the same runtime, and upgrade-new reopens the world upgrade-old saved. upgrade-new also checks that the map cache moved
 from the old directory-name key to the path key (the multiplayer run moves its cache to the old key first).
+look: photographs the minimap and the large map by day and by night in a fixed-seed world, for comparing packages.
 attack: a creature hits the player in a challenging world (the Ghoul mod's corpse head with --extra <ghoul>, else a wolf).
 Every run lists %LOCALAPPDATA%/Survivalcraft/SurvivalcraftTravelMap (read-only) before and after and fails on any change:
 the lab redirects data:/ into the runtime (isolated-data/) on both editions.
@@ -177,10 +178,11 @@ def snapshot_user_data():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--mode', choices=['season', 'touch', 'markers', 'shading', 'upgrade-old', 'upgrade-new', 'attack'], required=True)
+    ap.add_argument('--mode', choices=['season', 'touch', 'markers', 'shading', 'upgrade-old', 'upgrade-new', 'attack', 'look', 'colorcheck', 'settings', 'zoom', 'sleep', 'snowload', 'travel'], required=True)
     ap.add_argument('--source', choices=SOURCES, default='1.9.3.1')
     ap.add_argument('--package')
     ap.add_argument('--label', default='')
+    ap.add_argument('--cap', type=float, help='texel cap override (screen pixels a texel), for zoom comparisons')
     ap.add_argument('--extra', nargs='*', default=[])
     ap.add_argument('--limit', type=int, default=900)
     a = ap.parse_args()
@@ -251,7 +253,7 @@ def main():
     with zipfile.ZipFile(mods / ('TravelMapLab.netmod' if net else 'TravelMapLab.scmod'), 'w') as z:
         z.write(build / 'out' / 'TravelMapLab.dll', 'TravelMapLab.dll')
         z.writestr('modinfo.json', json.dumps(lab_info))
-    (runtime / 'lab-mode.txt').write_text(a.mode, encoding='ascii')
+    (runtime / 'lab-mode.txt').write_text(a.mode + (f' cap={a.cap}' if a.cap else ''), encoding='ascii')
     (runtime / 'lab-package-version.txt').write_text(info['Version'], encoding='ascii')
     worlds = runtime / 'doc' / 'Worlds'
     assert ROOT in worlds.parents

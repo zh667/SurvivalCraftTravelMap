@@ -61,6 +61,9 @@ public enum TravelMapContextAction
     RenameWaypoint,
     DeleteWaypoint,
     Cancel,
+
+    /// <summary>Gives the saved point the next of TravelMapMarkerColors.</summary>
+    ColorWaypoint,
 }
 
 public sealed record TravelMapContextMenu(
@@ -92,6 +95,7 @@ public sealed class TravelMapUiController
     [
         TravelMapContextAction.TeleportToWaypoint,
         TravelMapContextAction.RenameWaypoint,
+        TravelMapContextAction.ColorWaypoint,
         TravelMapContextAction.DeleteWaypoint,
         TravelMapContextAction.Cancel,
     ];
@@ -141,6 +145,8 @@ public sealed class TravelMapUiController
         return new MapTransform(playerPosition, blocksPerPixel, viewportSize);
     }
 
+    public const float WheelZoomFactor = 1.25f;
+
     public TravelMapUiCommand HandleWheel(
         MapTransform transform,
         Vector2 pointer,
@@ -155,7 +161,9 @@ public sealed class TravelMapUiController
             return TravelMapUiCommand.None;
         }
 
-        var requested = transform.BlocksPerPixel * MathF.Pow(MathF.Sqrt(2f), -wheelSteps);
+        // A wheel notch zooms by a quarter, as Diorama does (it was by 1.41): small steps that
+        // read as one picture growing rather than a new one each time.
+        var requested = transform.BlocksPerPixel * MathF.Pow(WheelZoomFactor, -wheelSteps);
         var clamped = Math.Clamp(requested, minimumBlocksPerPixel, maximumBlocksPerPixel);
         var zoomed = transform.ZoomAt(pointer, clamped / transform.BlocksPerPixel);
         return new TravelMapUiCommand(TravelMapUiCommandKind.Zoom, zoomed);

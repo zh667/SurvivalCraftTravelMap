@@ -86,7 +86,7 @@ public sealed class LegacyShadeReRecordTests
         Assert.Equal(loaded.StaleShadeChunks, reread.StaleShadeChunks);
         Assert.True(reread.TryGetTerrainPixel(0, 0, out var pixel));
         Assert.Equal((byte)156, pixel.HeightShade);
-        Assert.Equal(5, PayloadVersion(stream.ToArray()));
+        Assert.Equal(6, PayloadVersion(stream.ToArray()));
     }
 
     [Fact]
@@ -115,7 +115,7 @@ public sealed class LegacyShadeReRecordTests
         await store.FlushAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(v4Bytes, await File.ReadAllBytesAsync(v4Path, TestContext.Current.CancellationToken));
-        Assert.True(File.Exists(Path.Combine(directory.Path, "0_0.v5.sctm")));
+        Assert.True(File.Exists(Path.Combine(directory.Path, "0_0.v6.sctm")));
         var reopened = new ExplorationTileStore(directory.Path);
         Assert.True(reopened.IsChunkShadeCurrent(0, 0, 0, 0));
         Assert.False(reopened.IsChunkShadeCurrent(0, 0, 20, 37));
@@ -124,7 +124,7 @@ public sealed class LegacyShadeReRecordTests
     }
 
     [Fact]
-    public async Task Store_prefers_v5_then_v4_then_the_pre_2_8_file()
+    public async Task Store_prefers_v6_then_v5_then_v4_then_the_pre_2_8_file()
     {
         using var directory = new TemporaryDirectory();
         var legacy = new MapTile(0, 0);
@@ -145,14 +145,23 @@ public sealed class LegacyShadeReRecordTests
         File.Delete(Path.Combine(directory.Path, "0_0.v4.sctm"));
         Assert.Equal((byte)166, ShadeAt(new ExplorationTileStore(directory.Path), 1, 1));
 
+        var v5 = new MapTile(0, 0);
+        v5.SetPixel(1, 1, Grass, heightShade: 140);
+        await File.WriteAllBytesAsync(
+            Path.Combine(directory.Path, "0_0.v5.sctm"),
+            ToVersion(v5, version: 5).ToArray(),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal((byte)140, ShadeAt(new ExplorationTileStore(directory.Path), 1, 1));
+
         var current = new MapTile(0, 0);
-        current.SetPixel(1, 1, Grass, heightShade: 140);
-        await using (var file = File.Create(Path.Combine(directory.Path, "0_0.v5.sctm")))
+        current.SetPixel(1, 1, Grass, heightShade: 150);
+        await using (var file = File.Create(Path.Combine(directory.Path, "0_0.v6.sctm")))
         {
             TileCodec.Write(file, current);
         }
 
-        Assert.Equal((byte)140, ShadeAt(new ExplorationTileStore(directory.Path), 1, 1));
+        Assert.Equal((byte)150, ShadeAt(new ExplorationTileStore(directory.Path), 1, 1));
     }
 
     [Fact]
@@ -186,9 +195,9 @@ public sealed class LegacyShadeReRecordTests
 
         // The same area as 2.8.0 saved it: a v4 file, and no v5 yet.
         var recorded = await File.ReadAllBytesAsync(
-            Path.Combine(directory.Path, "0_0.v5.sctm"),
+            Path.Combine(directory.Path, "0_0.v6.sctm"),
             TestContext.Current.CancellationToken);
-        File.Delete(Path.Combine(directory.Path, "0_0.v5.sctm"));
+        File.Delete(Path.Combine(directory.Path, "0_0.v6.sctm"));
         await File.WriteAllBytesAsync(
             Path.Combine(directory.Path, "0_0.v4.sctm"),
             ToVersion(recorded, version: 4).ToArray(),
@@ -243,11 +252,12 @@ public sealed class LegacyShadeReRecordTests
     }
 }
 
-/// <summary>Rewrites a current (version 5) tile file as an older codec version would have.</summary>
+/// <summary>Rewrites a current (version 6) tile file as an older codec version would have.</summary>
 internal static class LegacyTileFormat
 {
     private const int ChecksumLength = 32;
     private const int StaleShadeMaskLength = 2;
+    private const int ProvisionalReliefMaskLength = 2;
 
     public static MemoryStream Convert(byte[] compressedCurrent, byte version)
     {
@@ -256,9 +266,11 @@ internal static class LegacyTileFormat
         using var payloadStream = new MemoryStream();
         inflater.CopyTo(payloadStream);
         var currentPayload = payloadStream.ToArray();
-        var stripped = version switch
+        var stripped = MapTile.ReliefByteCount + ProvisionalReliefMaskLength + version switch
         {
-            >= 4 => StaleShadeMaskLength,
+            >= 6 => -MapTile.ReliefByteCount - ProvisionalReliefMaskLength,
+            5 => 0,
+            4 => StaleShadeMaskLength,
             3 => MapTile.SeasonByteCount + StaleShadeMaskLength,
             _ => MapTile.HeightShadeByteCount + MapTile.SeasonByteCount + StaleShadeMaskLength,
         };

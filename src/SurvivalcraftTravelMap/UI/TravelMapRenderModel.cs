@@ -9,6 +9,12 @@ namespace SurvivalcraftTravelMap.UI;
 
 public static class TravelMapPalette
 {
+    /// <summary>Chunk border lines: faint, so the ground stays readable under them.</summary>
+    public static readonly Rgba32 ChunkGrid = new(20, 20, 20, 70);
+
+    /// <summary>The spawn point's house.</summary>
+    public static readonly Rgba32 SpawnMarker = new(240, 200, 120, 255);
+
     public static Rgba32 Basalt { get; } = new(0x1B, 0x26, 0x28, 0xFF);
 
     public static Rgba32 Moss { get; } = new(0x6F, 0x8A, 0x3B, 0xFF);
@@ -236,7 +242,9 @@ public sealed class TileStoreMapPixelSource :
     {
     }
 
-    internal TileStoreMapPixelSource(IMapTileProvider provider, int snapshotCapacity = 128)
+    internal TileStoreMapPixelSource(
+        IMapTileProvider provider,
+        int snapshotCapacity = 128)
     {
         _provider = provider ?? throw new ArgumentNullException(nameof(provider));
         if (snapshotCapacity <= 0)
@@ -265,7 +273,11 @@ public sealed class TileStoreMapPixelSource :
     long IExploredMapTileVersionSource.MutationVersion => _provider.MutationVersion;
 
     long IExploredMapTileVersionSource.GetTileMutationVersion(int tileX, int tileZ) =>
-        _provider.GetTileMutationVersion(tileX, tileZ);
+        GetDrawnVersion(tileX, tileZ);
+
+    private long GetDrawnVersion(int tileX, int tileZ) => _provider.GetTileMutationVersion(tileX, tileZ);
+
+    private MapTileSnapshot GetDrawnSnapshot(int tileX, int tileZ) => GetSnapshot(tileX, tileZ);
 
     public IReadOnlyList<MapTileCoordinate> GetKnownTiles(MapTileRegion region) =>
         _provider.GetKnownTiles(region);
@@ -306,7 +318,7 @@ public sealed class TileStoreMapPixelSource :
         lock (_sync)
         {
             var key = LodCacheKey.From(plan, stride);
-            var mutationVersion = _provider.GetTileMutationVersion(plan.Tile.X, plan.Tile.Z);
+            var mutationVersion = GetDrawnVersion(plan.Tile.X, plan.Tile.Z);
             if (_lodCache.TryGetValue(key, out var cached))
             {
                 if (cached.MutationVersion == mutationVersion)
@@ -325,7 +337,7 @@ public sealed class TileStoreMapPixelSource :
 
             remainingNewTiles--;
             var generation = mutationVersion;
-            var snapshot = GetSnapshot(plan.Tile.X, plan.Tile.Z);
+            var snapshot = GetDrawnSnapshot(plan.Tile.X, plan.Tile.Z);
             var columns = checked(((plan.EndX - plan.StartX) / stride) + 1);
             var rows = checked(((plan.EndZ - plan.StartZ) / stride) + 1);
             var cells = new LodCell[checked(columns * rows)];
@@ -350,7 +362,7 @@ public sealed class TileStoreMapPixelSource :
                 }
             }
 
-            if (_provider.GetTileMutationVersion(plan.Tile.X, plan.Tile.Z) != generation)
+            if (GetDrawnVersion(plan.Tile.X, plan.Tile.Z) != generation)
             {
                 return null;
             }
@@ -463,7 +475,7 @@ public sealed class TileStoreMapPixelSource :
             }
             else
             {
-                snapshot = source.GetSnapshot(tileX, tileZ);
+                snapshot = source.GetDrawnSnapshot(tileX, tileZ);
                 _tiles.Add(key, snapshot);
             }
 
@@ -740,7 +752,8 @@ public static class TravelMapRenderModel
         MapTransform transform,
         float brightness,
         ITravelMapRenderSink sink,
-        float heightShadingStrength = 0f)
+        float heightShadingStrength = 0f,
+        MapLook look = MapLook.Flat)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(sink);
@@ -757,7 +770,7 @@ public static class TravelMapRenderModel
             return default;
         }
 
-        var tint = Math.Clamp(float.IsFinite(brightness) ? brightness : 1f, 0f, 1f);
+        var paint = MapPaint.For(look, heightShadingStrength, brightness, tintPerFrame: false);
         var topLeft = transform.ScreenToWorld(Vector2.Zero);
         var topRight = transform.ScreenToWorld(new Vector2(transform.ViewportSize.X, 0f));
         var bottomRight = transform.ScreenToWorld(transform.ViewportSize);
@@ -784,7 +797,7 @@ public static class TravelMapRenderModel
             return RenderKnownTiles(
                 indexedSource,
                 transform,
-                tint,
+                paint,
                 sink,
                 minimumX,
                 maximumX,
@@ -854,11 +867,10 @@ public static class TravelMapRenderModel
                     transform.WorldToScreen(new Vector2(right, z)),
                     transform.WorldToScreen(new Vector2(right, bottom)),
                     transform.WorldToScreen(new Vector2(x, bottom)),
-                    TerrainHeightShading.Apply(
+                    MapShading.Paint(
+                        pixel,
                         SeasonalTerrainColor.Resolve(pixel.Color, pixel.Season, MapSeason.Current),
-                        pixel.HeightShade,
-                        heightShadingStrength,
-                        tint)));
+                        paint)));
                 primitives++;
             }
         }
@@ -951,7 +963,7 @@ public static class TravelMapRenderModel
     private static MapRenderStatistics RenderKnownTiles(
         IExploredMapTileIndexSource source,
         MapTransform transform,
-        float tint,
+        MapPaint paint,
         ITravelMapRenderSink sink,
         double minimumX,
         double maximumX,
@@ -1043,11 +1055,10 @@ public static class TravelMapRenderModel
                         transform.WorldToScreen(new Vector2(right, z)),
                         transform.WorldToScreen(new Vector2(right, bottom)),
                         transform.WorldToScreen(new Vector2(x, bottom)),
-                        TerrainHeightShading.Apply(
+                        MapShading.Paint(
+                            pixel,
                             SeasonalTerrainColor.Resolve(pixel.Color, pixel.Season, MapSeason.Current),
-                            pixel.HeightShade,
-                            heightShadingStrength,
-                            tint)));
+                            paint)));
                     primitives++;
                 }
             }

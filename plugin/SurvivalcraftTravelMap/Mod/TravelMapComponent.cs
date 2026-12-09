@@ -81,9 +81,10 @@ public static class TravelMapRuntimePolicy
     }
 }
 
-public sealed class TravelMapComponent : Component, IUpdateable
+public sealed class TravelMapComponent : Component, IUpdateable, IDrawable
 {
     private const int MaximumChunkAttemptsPerFrame = 16;
+    private const double MaximumRecordMillisecondsPerFrame = 4;
     private const int MaximumCaveChunkAttemptsPerFrame = 2;
     private const int MaximumCoverageChecksPerFrame = 16;
 
@@ -134,6 +135,24 @@ public sealed class TravelMapComponent : Component, IUpdateable
     private TerrainChunkCoordinate? _lastObservedCenter;
     private int _framesSinceExplorationObserve;
     private TerrainChunkCoordinate[] _cachedLoadedChunks = Array.Empty<TerrainChunkCoordinate>();
+
+    // Each loaded chunk's modification counter when last seen, and when it was last sent to be
+    // recorded again; see WatchModifiedChunks.
+    private readonly Dictionary<TerrainChunkCoordinate, (int Counter, double Requested)> _chunkModifications = [];
+    private const double ModifiedChunkDebounceSeconds = 3;
+
+    // Each loaded chunk the map watches settle (2026-12-09): the chunk object (a new one each time
+    // it loads), its modification counter when first seen, and whether it is marked held loaded on
+    // the map (MapTile.SetChunkLoaded).
+    private readonly Dictionary<TerrainChunkCoordinate, (TerrainChunk Chunk, int Counter, bool Marked)> _loadedChunkWatch = [];
+    private readonly List<TerrainChunkCoordinate> _unloadedChunks = [];
+
+    // Marks waiting for the next sweep, per tile: chunks to mark held loaded and let go. Applied a
+    // tile at a time, so a tile whose chunks settle over many frames is drawn again once.
+    private readonly Dictionary<(int TileX, int TileZ), (ushort Loaded, ushort LetGo)> _pendingChunkMarks = [];
+    private readonly List<(int TileX, int TileZ)> _appliedChunkMarks = [];
+    private double _nextUnloadSweep;
+    private const double UnloadSweepSeconds = 1;
     private bool _persistenceWarningShown;
 
     public TravelMapComponent()
@@ -251,6 +270,13 @@ public sealed class TravelMapComponent : Component, IUpdateable
         }
 
         _dispatcher?.Pump();
+        if (_settings is not null)
+        {
+            // Static because the pictures that use it are shared; setting the same value is free.
+            MapTopPatterns.Strength = _settings.UseTextureGrain ? 1f : 0f;
+            UpdateMapExtras();
+        }
+
         var hudState = TravelMapHudPolicy.Evaluate(GetHudSignals());
         ApplyHudState(hudState);
         UpdateHudPositions();
@@ -526,6 +552,7 @@ public sealed class TravelMapComponent : Component, IUpdateable
                     return new Vector3(position.X, position.Y, position.Z);
                 });
             var surfaceSource = new TileStoreMapPixelSource(_tileStore);
+            SurfacePixelSource = surfaceSource;
             state.PixelSource = new MapViewPixelSource(
                 surfaceSource,
                 () => _mapViewState?.Mode ?? MapViewMode.Surface,
@@ -610,6 +637,8 @@ public sealed class TravelMapComponent : Component, IUpdateable
             message => ShowMessage(message),
             OpenLargeMapAtLastDeath);
         _miniMap.GameTimeProvider = GetGameTime;
+        _miniMap.FlatOnly = () => _mapViewState?.Mode == MapViewMode.Cave;
+        _miniMap.SpawnPositionProvider = GetSpawnPosition;
         _miniMap.PreviousDeathProvider = GetPreviousDeathMarker;
         Player.GuiWidget.Children.Add(_miniMap);
         _openMapButton = new BevelledButtonWidget
@@ -641,6 +670,7 @@ public sealed class TravelMapComponent : Component, IUpdateable
             _mapViewState,
             GetPreviousDeathMarker,
             ReleaseGameTouchCaptures);
+        _largeMapDialog.SpawnPositionProvider = GetSpawnPosition;
         if (state.WaypointLoadOutcome == WaypointLoadOutcome.CorruptIsolated)
         {
             ShowMessage(
@@ -662,8 +692,10 @@ public sealed class TravelMapComponent : Component, IUpdateable
             {
                 var terrainSource = new SurvivalcraftTerrainMapSource(Terrain);
                 _terrainMapSource = terrainSource;
+                terrainSource.TextureColors = BuildBlockTextureColors();
                 var sampler = new TerrainMapSampler(terrainSource, stream);
                 _explorationRecorder = new ExplorationRecorder(sampler, _tileStore);
+                _reliefBaker = new ReliefBaker(_tileStore, BuildEmittedLightTable());
                 _caveSampler = new CaveMapSampler(terrainSource, sampler);
                 _explorationCoverageProbe = new ExplorationCoverageProbe(
                     _explorationRecorder.IsChunkFullyExplored,
@@ -673,6 +705,51 @@ public sealed class TravelMapComponent : Component, IUpdateable
         catch (Exception exception) when (exception is IOException or InvalidDataException)
         {
             Engine.Log.Warning($"[TravelMap] Terrain map colors could not be loaded: {exception.Message}");
+        }
+    }
+
+    private const int GrassContent = 8;
+    private const int DirtContent = 2;
+
+    private IReadOnlyDictionary<int, Rgba32> BuildBlockTextureColors()
+    {
+        try
+        {
+            var texture = Project.FindSubsystem<SubsystemBlocksTexture>()?.BlocksTexture;
+            var colors = BlockTextureColors.Build(texture, content => content <= BlockPixelData.MaximumBlockIndex);
+
+            // Every block's south face, for the oblique view. Blocks the biome tints (leaves) have
+            // grey textures, so they keep the tinted colour of their top; grass shows its dirt.
+            var sides = BlockTextureColors.Build(texture, _ => false, face: 2);
+            foreach (var tinted in BlockPixelData.EnvironmentTintedContents)
+            {
+                sides.Remove(tinted);
+            }
+
+            // So do leaves outside the palette (poplar's, a mod's): the sampler tints their tops.
+            foreach (var content in sides.Keys.ToList())
+            {
+                if ((uint)content < (uint)BlocksManager.Blocks.Length && BlocksManager.Blocks[content] is LeavesBlock)
+                {
+                    sides.Remove(content);
+                }
+            }
+
+            if (sides.TryGetValue(DirtContent, out var dirt))
+            {
+                sides[GrassContent] = dirt;
+            }
+
+            MapSideColors.Set(sides);
+            var patterns = BlockTextureColors.BuildPatterns(texture);
+            MapTopPatterns.Set(patterns);
+            Engine.Log.Information($"[TravelMap] Texture colours for {colors.Count} blocks outside the palette, grain for {patterns.Count} tops");
+            return colors;
+        }
+        catch (Exception exception)
+        {
+            Engine.Log.Warning($"[TravelMap] Block texture colours unavailable: {exception.Message}");
+            return new Dictionary<int, Rgba32>();
         }
     }
 
@@ -686,7 +763,7 @@ public sealed class TravelMapComponent : Component, IUpdateable
         var guiSize = Player.GuiWidget.ActualSize;
         var positions = TravelMapOverlayLayout.PlaceHud(
             new Vector2(guiSize.X, guiSize.Y),
-            _settings.MiniMapSize,
+            _miniMap?.EffectiveSize ?? _settings.MiniMapSize,
             _settings.MiniMapAnchorX,
             _settings.MiniMapAnchorY);
         if (_miniMapPlacementSession is not null)
@@ -964,6 +1041,9 @@ public sealed class TravelMapComponent : Component, IUpdateable
 
     private SubsystemGameInfo? _seasonGameInfo;
 
+    /// <summary>The surface map's pixels (the isolated lab reads its live light).</summary>
+    internal TileStoreMapPixelSource? SurfacePixelSource { get; private set; }
+
     /// <summary>
     /// Publishes the world's season to every map surface. Reading two fields a frame is cheaper
     /// than any throttling; the surfaces only repaint when the value actually changes (about every
@@ -986,6 +1066,242 @@ public sealed class TravelMapComponent : Component, IUpdateable
                 // SubsystemWeather freezes and snows every chunk as it loads (ChunkInitialized), snow
                 // forced only when weather effects are on.
                 SnowFallsOnLoad: settings.AreWeatherEffectsEnabled);
+    }
+
+    /// <summary>
+    /// Records chunks again whose blocks changed since the map saw them (the player built or dug).
+    /// Each chunk is sent at most every few seconds, so flowing water or spreading grass costs
+    /// little, and one found as it was writes nothing (MapTile.SetRegion). The chunks a tower built
+    /// there throws its shadow on need no new record: <see cref="ReliefBaker.MarkRecorded"/> works
+    /// their light out again. (They used to be recorded again too, which, until baked, showed them
+    /// without shadows — a 48-block square flashing light and back while the player slept.)
+    /// </summary>
+    private void WatchModifiedChunks()
+    {
+        var now = Engine.Time.FrameStartTime;
+        foreach (var chunk in Terrain.Terrain.AllocatedChunks)
+        {
+            if (chunk is null || !SurvivalcraftTerrainMapSource.IsSurfaceReadable(chunk.State))
+            {
+                continue;
+            }
+
+            var coordinate = new TerrainChunkCoordinate(chunk.Coords.X, chunk.Coords.Y);
+            var counter = chunk.ModificationCounter;
+            WatchSettling(chunk, coordinate, counter);
+            if (!_chunkModifications.TryGetValue(coordinate, out var seen))
+            {
+                _chunkModifications[coordinate] = (counter, double.NegativeInfinity);
+                continue;
+            }
+
+            if (seen.Counter == counter || now - seen.Requested < ModifiedChunkDebounceSeconds)
+            {
+                continue;
+            }
+
+            _chunkModifications[coordinate] = (counter, now);
+            _explorationScheduler.RequestRecord(coordinate);
+        }
+
+        if (now >= _nextUnloadSweep)
+        {
+            _nextUnloadSweep = now + UnloadSweepSeconds;
+            ForgetUnloadedChunks();
+        }
+    }
+
+    /// <summary>
+    /// Marks a chunk held loaded once the game has done its load-time freeze, thaw and snow
+    /// (SubsystemWeather on ChunkInitialized), so the map shows it as recorded rather than as the
+    /// season would have it on its next load: winter coming while the player stays near snows
+    /// nothing until snow falls (2026-12-09: the map showed snow all around, the ground was bare,
+    /// and a short teleport found none either). A chunk that loading changed is recorded again; one
+    /// it left as it was is only marked, which costs no sampling. Chunks the game lets go are
+    /// unmarked about a second later (<see cref="ForgetUnloadedChunks"/>).
+    /// </summary>
+    private void WatchSettling(TerrainChunk chunk, TerrainChunkCoordinate coordinate, int counter)
+    {
+        if (_tileStore is not { } store || !MapSeason.Current.PredictsFreezing)
+        {
+            // Without seasons (Static environment) the map shows every chunk as recorded anyway.
+            return;
+        }
+
+        var settled = chunk.AreBehaviorsNotified;
+        bool record;
+        if (_loadedChunkWatch.TryGetValue(coordinate, out var watched) && ReferenceEquals(watched.Chunk, chunk))
+        {
+            if (watched.Marked || !settled)
+            {
+                return;
+            }
+
+            record = counter != watched.Counter;
+        }
+        else if (!settled)
+        {
+            _loadedChunkWatch[coordinate] = (chunk, counter, false);
+            return;
+        }
+        else
+        {
+            // Seen first already settled: whether loading changed it is not known.
+            record = true;
+        }
+
+        if (record)
+        {
+            // Recorded as it now stands, and so marked loaded (ExplorationRecorder asks the same);
+            // a letting go of the chunk's last load still waiting must not undo that.
+            _explorationScheduler.RequestRecord(coordinate);
+            CancelChunkLetGo(coordinate);
+        }
+        else
+        {
+            // Loading changed nothing, so what the map shows meanwhile is what is there: the mark
+            // can wait for the next sweep.
+            QueueChunkMark(coordinate, loaded: true);
+        }
+
+        _loadedChunkWatch[coordinate] = (chunk, counter, true);
+    }
+
+    /// <summary>
+    /// Unmarks the chunks the game has let go: they will freeze and snow as they load again, so the
+    /// map shows them as the season will have them then.
+    /// </summary>
+    private void ForgetUnloadedChunks()
+    {
+        _unloadedChunks.Clear();
+        foreach (var (coordinate, watched) in _loadedChunkWatch)
+        {
+            if (!ReferenceEquals(Terrain.Terrain.GetChunkAtCoords(coordinate.X, coordinate.Z), watched.Chunk))
+            {
+                _unloadedChunks.Add(coordinate);
+            }
+        }
+
+        foreach (var coordinate in _unloadedChunks)
+        {
+            if (_loadedChunkWatch[coordinate].Marked)
+            {
+                QueueChunkMark(coordinate, loaded: false);
+            }
+
+            _loadedChunkWatch.Remove(coordinate);
+        }
+
+        ApplyChunkMarks();
+    }
+
+    private void QueueChunkMark(TerrainChunkCoordinate coordinate, bool loaded)
+    {
+        var tile = TileCoordinate.FromWorld(coordinate.OriginX, coordinate.OriginZ);
+        var bit = (ushort)(1 << MapTile.GetChunkBit(tile.LocalX, tile.LocalZ));
+        var (marked, letGo) = _pendingChunkMarks.GetValueOrDefault((tile.TileX, tile.TileZ));
+        _pendingChunkMarks[(tile.TileX, tile.TileZ)] = loaded
+            ? ((ushort)(marked | bit), (ushort)(letGo & ~bit))
+            : ((ushort)(marked & ~bit), (ushort)(letGo | bit));
+    }
+
+    private void CancelChunkLetGo(TerrainChunkCoordinate coordinate)
+    {
+        var tile = TileCoordinate.FromWorld(coordinate.OriginX, coordinate.OriginZ);
+        if (_pendingChunkMarks.TryGetValue((tile.TileX, tile.TileZ), out var marks))
+        {
+            var bit = (ushort)(1 << MapTile.GetChunkBit(tile.LocalX, tile.LocalZ));
+            _pendingChunkMarks[(tile.TileX, tile.TileZ)] = (marks.Loaded, (ushort)(marks.LetGo & ~bit));
+        }
+    }
+
+    private void ApplyChunkMarks()
+    {
+        if (_tileStore is not { } store)
+        {
+            _pendingChunkMarks.Clear();
+            return;
+        }
+
+        _appliedChunkMarks.Clear();
+        foreach (var (tile, marks) in _pendingChunkMarks)
+        {
+            // A tile the store cannot take now keeps its marks for the next sweep.
+            if (store.SetChunksLoaded(tile.TileX, tile.TileZ, marks.Loaded, marks.LetGo) == TileMutationAdmission.Acquired)
+            {
+                _appliedChunkMarks.Add(tile);
+            }
+        }
+
+        foreach (var tile in _appliedChunkMarks)
+        {
+            _pendingChunkMarks.Remove(tile);
+        }
+    }
+
+    private ReliefBaker? _reliefBaker;
+    private Task? _reliefBakeTask;
+    private bool _reliefBakeFailed;
+
+    /// <summary>Chunks of a bake per worker round: a few milliseconds each on a phone.</summary>
+    private const int ReliefChunksPerBake = 16;
+
+    /// <summary>The light each block gives off, by number, for torch glow on the map.</summary>
+    private static Func<int, int> BuildEmittedLightTable()
+    {
+        var blocks = BlocksManager.Blocks;
+        var light = new int[blocks.Length];
+        for (var index = 0; index < blocks.Length; index++)
+        {
+            try
+            {
+                light[index] = blocks[index] is { } block ? block.GetEmittedLightAmount(global::Game.Terrain.MakeBlockValue(index)) : 0;
+            }
+            catch (Exception)
+            {
+                light[index] = 0;
+            }
+        }
+
+        return content => (uint)content < (uint)light.Length ? light[content] : 0;
+    }
+
+    /// <summary>Chunks in view whose sun, sky and glow an earlier session left unfinished.</summary>
+    private void ResumeUnfinishedRelief()
+    {
+        if (_reliefBaker is null || _tileStore is null)
+        {
+            return;
+        }
+
+        foreach (var chunk in _cachedLoadedChunks)
+        {
+            var coordinate = TileCoordinate.FromWorld(chunk.OriginX, chunk.OriginZ);
+            if (_tileStore.IsChunkReliefProvisional(coordinate.TileX, coordinate.TileZ, coordinate.LocalX, coordinate.LocalZ))
+            {
+                _reliefBaker.Resume(chunk);
+            }
+        }
+    }
+
+    /// <summary>Works queued relief out on a worker thread, one round at a time.</summary>
+    private void StartReliefBake()
+    {
+        if (_reliefBaker is not { PendingCount: > 0 } baker
+            || _reliefBakeFailed
+            || _reliefBakeTask is { IsCompleted: false })
+        {
+            return;
+        }
+
+        if (_reliefBakeTask is { IsFaulted: true } faulted)
+        {
+            _reliefBakeFailed = true;
+            Engine.Log.Warning($"[TravelMap] Map light and shade stopped: {faulted.Exception?.GetBaseException()}");
+            return;
+        }
+
+        _reliefBakeTask = Task.Run(() => baker.BakePending(ReliefChunksPerBake));
     }
 
     private void UpdateExploration(float dt)
@@ -1019,29 +1335,56 @@ public sealed class TravelMapComponent : Component, IUpdateable
         {
             _framesSinceExplorationObserve = 0;
             _lastObservedCenter = center;
-            _cachedLoadedChunks = Terrain.Terrain.AllocatedChunks
+            // In view are the chunks whose blocks are there, light worked out or not: at each step
+            // of dusk and dawn the game sends every chunk back to work its light out again
+            // (TerrainUpdater: DowngradeAllChunksState(InvalidLight) on a new sky light), and a
+            // chunk that dropped out of view and came back was recorded again, its light and shade
+            // redrawn after — the map flickered at dusk, and all night long while the player slept
+            // (the user, 2026-12-07). Recording itself still waits for a readable chunk.
+            var held = Terrain.Terrain.AllocatedChunks
                 .Where(chunk => chunk is not null
-                    && SurvivalcraftTerrainMapSource.IsSurfaceReadable(chunk.State))
-                .Select(chunk => new TerrainChunkCoordinate(chunk.Coords.X, chunk.Coords.Y))
-                .Distinct()
-                .OrderBy(chunk => DistanceSquared(chunk, center))
-                .ThenBy(chunk => chunk.X)
-                .ThenBy(chunk => chunk.Z)
+                    && SurvivalcraftTerrainMapSource.HoldsContents(chunk.State))
+                .Select(chunk => (Coordinate: new TerrainChunkCoordinate(chunk.Coords.X, chunk.Coords.Y), Readable: SurvivalcraftTerrainMapSource.IsSurfaceReadable(chunk.State)))
+                .DistinctBy(chunk => chunk.Coordinate)
+                .OrderBy(chunk => DistanceSquared(chunk.Coordinate, center))
+                .ThenBy(chunk => chunk.Coordinate.X)
+                .ThenBy(chunk => chunk.Coordinate.Z)
                 .ToArray();
-            _explorationScheduler.ObserveChunks(center, _cachedLoadedChunks);
+            _cachedLoadedChunks = held
+                .Where(chunk => chunk.Readable)
+                .Select(chunk => chunk.Coordinate)
+                .ToArray();
+            _explorationScheduler.ObserveChunks(center, held.Select(chunk => chunk.Coordinate).ToArray());
+            WatchModifiedChunks();
+            ResumeUnfinishedRelief();
         }
+
+        StartReliefBake();
 
         _explorationScheduler.ReconcileCoverage(
             _explorationCoverageProbe.IsFullyExplored,
             MaximumCoverageChecksPerFrame);
 
         var pressured = false;
+        var recordStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         foreach (var chunk in _explorationScheduler.GetPendingAttempts(MaximumChunkAttemptsPerFrame))
         {
+            // Recording a chunk works out its relief too (a few milliseconds on a phone), so a world
+            // that just loaded spreads its backlog over frames instead of stalling one.
+            if (System.Diagnostics.Stopwatch.GetElapsedTime(recordStarted).TotalMilliseconds > MaximumRecordMillisecondsPerFrame)
+            {
+                break;
+            }
+
             try
             {
                 var result = _explorationRecorder.RecordChunk(chunk);
                 if (result == ExplorationRecordResult.Recorded)
+                {
+                    _explorationScheduler.MarkCompleted(chunk);
+                    _reliefBaker?.MarkRecorded(chunk);
+                }
+                else if (result == ExplorationRecordResult.Unchanged)
                 {
                     _explorationScheduler.MarkCompleted(chunk);
                 }
@@ -1465,6 +1808,29 @@ public sealed class TravelMapComponent : Component, IUpdateable
                         }));
                 return TravelMapActionStatus.Completed;
             }
+            case TravelMapContextAction.ColorWaypoint:
+            {
+                var waypoint = FindWaypoint(menu.WaypointId);
+                if (waypoint is null)
+                {
+                    return TravelMapActionStatus.Failed;
+                }
+
+                var next = (waypoint.Color + 1) % global::SurvivalcraftTravelMap.Settings.TravelMapMarkerColors.Count;
+                if (!_waypointRepository.SetColor(waypoint.Id, next))
+                {
+                    return TravelMapActionStatus.Failed;
+                }
+
+                await SaveWaypointsAsync(cancellationToken).ConfigureAwait(false);
+                ShowMessage(
+                    string.Format(
+                        System.Globalization.CultureInfo.CurrentCulture,
+                        TravelMapText.Get("waypointColorChanged", "坐标点颜色：{0}"),
+                        TravelMapText.MarkerColor(next)),
+                    TravelMapNoticeKind.Success);
+                return TravelMapActionStatus.Completed;
+            }
             case TravelMapContextAction.DeleteWaypoint:
                 if (!menu.WaypointId.HasValue || !_waypointRepository.Remove(menu.WaypointId.Value))
                 {
@@ -1700,6 +2066,125 @@ public sealed class TravelMapComponent : Component, IUpdateable
                 : null;
     }
 
+    // ---- Saved points in the world (IDrawable: the game draws every drawable component of an entity).
+    private static readonly int[] WorldDrawOrders = [1102];
+    private readonly WorldWaypointRenderer _worldWaypoints = new();
+    private bool _worldWaypointsBroken;
+
+    public int[] DrawOrders => WorldDrawOrders;
+
+    public void Draw(Camera camera, int drawOrder)
+    {
+        if (_worldWaypointsBroken
+            || _settings is null
+            || Player?.ComponentBody is null
+            || !ReferenceEquals(camera.GameWidget?.PlayerData, Player.PlayerData))
+        {
+            return;
+        }
+
+        try
+        {
+            var position = Player.ComponentBody.Position;
+            _worldWaypoints.Draw(camera, _waypoints, _settings, new System.Numerics.Vector3(position.X, position.Y, position.Z));
+        }
+        catch (Exception exception)
+        {
+            // Never take the game's drawing down with it: switch the feature off for this session.
+            _worldWaypointsBroken = true;
+            Engine.Log.Warning($"[TravelMap] Saved points in the world turned off: {exception}");
+        }
+    }
+
+    // ---- Map extras (2.9.1 settings batch): spawn point, automatic cave view, enlarged mini map.
+    private readonly AutoCaveDetector _autoCave = new();
+    private bool _miniMapEnlargeToggled;
+
+    private System.Numerics.Vector3? GetSpawnPosition()
+    {
+        var spawn = Player?.PlayerData?.SpawnPosition;
+        return spawn is { } s && s != Engine.Vector3.Zero && float.IsFinite(s.X) && float.IsFinite(s.Z)
+            ? new System.Numerics.Vector3(s.X, s.Y, s.Z)
+            : null;
+    }
+
+    private void UpdateMapExtras()
+    {
+        if (_settings is null || Player?.ComponentBody is null)
+        {
+            return;
+        }
+
+        if (_settings.AutoCaveView && _mapViewState is not null && Terrain is not null)
+        {
+            var body = Player.ComponentBody;
+            var x = (int)MathF.Floor(body.Position.X);
+            var z = (int)MathF.Floor(body.Position.Z);
+            var eyeY = (int)MathF.Floor(body.Position.Y + (body.BoxSize.Y * 0.9f));
+            var terrain = Terrain.Terrain;
+            var underground = _autoCave.Update(
+                Engine.Time.FrameStartTime,
+                eyeY,
+                eyeY + AutoCaveDetector.MaximumScan,
+                y => IsSolidOverhead(terrain, x, y, z));
+            if (underground is { } isUnderground)
+            {
+                _mapViewState.ApplyAutomatic(isUnderground, body.Position.Y);
+            }
+        }
+
+        if (_miniMap is not null)
+        {
+            var allowed = GetMapInputFocus().AllowsMapHotkey;
+            var input = Player.GameWidget.Input;
+            bool enlarged;
+            if (_settings.MiniMapEnlargeToggle)
+            {
+                if (allowed && input.IsKeyDownOnce(Engine.Input.Key.N))
+                {
+                    _miniMapEnlargeToggled = !_miniMapEnlargeToggled;
+                }
+
+                enlarged = _miniMapEnlargeToggled;
+            }
+            else
+            {
+                enlarged = allowed && input.IsKeyDown(Engine.Input.Key.N);
+            }
+
+            enlarged |= _miniMap.TouchEnlarged;
+            if (enlarged != _miniMap.IsEnlarged)
+            {
+                _miniMap.IsEnlarged = enlarged;
+                UpdateHudPositions();
+            }
+        }
+    }
+
+    /// <summary>Rock or anything else solid overhead; leaves and liquids are not a cave's roof.</summary>
+    private static bool IsSolidOverhead(global::Game.Terrain terrain, int x, int y, int z)
+    {
+        if (!terrain.IsCellValid(x, y, z))
+        {
+            return false;
+        }
+
+        var value = terrain.GetCellValue(x, y, z);
+        var content = global::Game.Terrain.ExtractContents(value);
+        if (content == 0 || (uint)content >= (uint)BlocksManager.Blocks.Length)
+        {
+            return false;
+        }
+
+        var block = BlocksManager.Blocks[content];
+        return block.IsCollidable_(value) && block is not (LeavesBlock);
+    }
+
+    // The mini map and the large map both ask each frame: the list is built once per frame, and
+    // only of creatures within the marker range (which both maps then also check against the view).
+    private int _creatureMarkersFrame = -1;
+    private IReadOnlyList<CreatureMapMarker> _creatureMarkers = [];
+
     private IReadOnlyList<CreatureMapMarker> GetCreatureMarkers()
     {
         if (CreatureSpawn is null)
@@ -1707,7 +2192,18 @@ public sealed class TravelMapComponent : Component, IUpdateable
             return [];
         }
 
+        var frame = Engine.Time.FrameIndex;
+        if (frame == _creatureMarkersFrame)
+        {
+            return _creatureMarkers;
+        }
+
+        _creatureMarkersFrame = frame;
+        var range = _settings?.CreatureMarkerRange ?? 64;
+        var rangeSquared = (float)range * range;
+        var origin = Player?.ComponentBody?.Position ?? default;
         var markers = new List<CreatureMapMarker>();
+        _creatureMarkers = markers;
         foreach (var creature in CreatureSpawn.Creatures)
         {
             if (ReferenceEquals(creature, Player)
@@ -1718,6 +2214,13 @@ public sealed class TravelMapComponent : Component, IUpdateable
             }
 
             var position = creature.ComponentBody.Position;
+            var dx = position.X - origin.X;
+            var dz = position.Z - origin.Z;
+            if ((dx * dx) + (dz * dz) > rangeSquared)
+            {
+                continue;
+            }
+
             if (_mapViewState is { Mode: MapViewMode.Cave } caveView
                 && MathF.Abs(position.Y - caveView.CaveY) > CaveLayer.MarkerVerticalRange)
             {
@@ -1970,6 +2473,8 @@ public sealed class TravelMapComponent : Component, IUpdateable
         // Before anything is cancelled: the component is torn down and rebuilt on every respawn
         // (the game creates a fresh player entity each time), so whatever is still dirty here is
         // explored map that would otherwise be dropped on the floor.
+        // A relief bake writes to the map store: let a running round finish before the final flush.
+        RunCleanupStep(() => _reliefBakeTask?.Wait(TimeSpan.FromSeconds(2)));
         RunCleanupStep(FlushMapStoresBeforeShutdown);
         RunCleanupStep(() => _lifetimeCancellation.Cancel());
         RunCleanupStep(() => _chunkLoader?.Dispose());
@@ -1984,6 +2489,8 @@ public sealed class TravelMapComponent : Component, IUpdateable
         _tileStore = null;
         _caveStore = null;
         _explorationRecorder = null;
+        _reliefBaker = null;
+        _reliefBakeTask = null;
         _caveSampler = null;
         _explorationCoverageProbe = null;
         _mapViewState = null;

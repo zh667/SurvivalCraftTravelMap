@@ -102,25 +102,33 @@ public sealed class TerrainHeightShadingTests
         Assert.True(peak > TerrainHeightShading.Neutral);
     }
 
-    [Theory]
-    [InlineData(0f, 120, 80, 40)] // Off: relief flattened, colour untouched.
-    [InlineData(0.6f, 84, 56, 28)] // Soft: 0.7x of the baked deviation.
-    [InlineData(1f, 60, 40, 20)] // Standard: the baked shade as-is (0.5x).
-    [InlineData(1.7f, 18, 12, 6)] // High contrast: relief exaggerated (0.15x).
-    public void Renderer_scales_saved_height_shading_by_the_selected_strength(
-        float strength,
-        byte red,
-        byte green,
-        byte blue)
+    [Fact]
+    public void Renderer_scales_saved_height_shading_by_the_selected_strength()
     {
-        var source = new HeightShadePixelSource(
-            new MapTerrainPixel(new Rgba32(120, 80, 40, 255), HeightShade: 64));
-        var sink = new RecordingRenderSink();
-        var transform = new MapTransform(Vector2.Zero, 1f, Vector2.One);
+        // A slope away from the light (shade 0.5): stronger relief darkens it further; Off leaves
+        // it lit like flat ground.
+        Rgba32 Render(float strength)
+        {
+            var source = new HeightShadePixelSource(
+                new MapTerrainPixel(new Rgba32(120, 80, 40, 255), HeightShade: 64));
+            var sink = new RecordingRenderSink();
+            TravelMapRenderModel.RenderTerrain(
+                source,
+                new MapTransform(Vector2.Zero, 1f, Vector2.One),
+                1f,
+                sink,
+                heightShadingStrength: strength);
+            return Assert.Single(sink.Terrain).Color;
+        }
 
-        TravelMapRenderModel.RenderTerrain(source, transform, 1f, sink, heightShadingStrength: strength);
+        var off = Render(0f);
+        var soft = Render(0.6f);
+        var standard = Render(1f);
+        var high = Render(1.7f);
 
-        Assert.Equal(new Rgba32(red, green, blue, 255), Assert.Single(sink.Terrain).Color);
+        Assert.Equal(TestColors.Graded(new Rgba32(120, 80, 40, 255)), off);
+        Assert.True(off.R > soft.R && soft.R > standard.R && standard.R > high.R);
+        Assert.Equal(TestColors.Graded(new Rgba32(120, 80, 40, 255), shade: 64, strength: 1f), standard);
     }
 
     [Theory]

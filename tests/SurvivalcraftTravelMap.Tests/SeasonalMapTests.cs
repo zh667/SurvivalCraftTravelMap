@@ -256,7 +256,7 @@ public sealed class SeasonalMapTests : IDisposable
 
         await store.FlushAsync(TestContext.Current.CancellationToken);
 
-        Assert.True(File.Exists(Path.Combine(_directory, "0_0.v5.sctm")));
+        Assert.True(File.Exists(Path.Combine(_directory, "0_0.v6.sctm")));
         Assert.Equal(legacyBytes, await File.ReadAllBytesAsync(legacyPath, TestContext.Current.CancellationToken));
         var reopened = new ExplorationTileStore(_directory).GetOrLoad(0, 0);
         Assert.True(reopened.TryGetTerrainPixel(0, 0, out var pixel));
@@ -336,7 +336,7 @@ public sealed class SeasonalMapTests : IDisposable
         }
 
         var center = TexelAt(model, 32, 32);
-        Assert.Equal(Grass, center);
+        Assert.Equal(TestColors.Graded(Grass), center);
 
         season = DeepWinter;
         model.Update(source, transform, 0f, time += 1.0);
@@ -346,7 +346,7 @@ public sealed class SeasonalMapTests : IDisposable
             model.Update(source, transform, 0f, time += 1.0);
         }
 
-        Assert.Equal(SeasonalTerrainColor.Snow, TexelAt(model, 32, 32));
+        Assert.Equal(TestColors.Graded(SeasonalTerrainColor.Snow), TexelAt(model, 32, 32));
     }
 
     // ---- helpers -----------------------------------------------------------------------------
@@ -399,6 +399,13 @@ public sealed class SeasonalMapTests : IDisposable
         public float GetOceanShoreDistance(int x, int z) => ShoreDistance(x, z);
 
         public bool IsColumnReady(int x, int z) => true;
+
+        public bool TryGetSurfaceColumn(int x, int z, out int height, out int emittedLight)
+        {
+            emittedLight = 0;
+            height = GetTopHeight(x, z);
+            return true;
+        }
 
         public int GetTopHeight(int x, int z) => Top.TryGetValue((x, z), out var top) ? top.Height : 64;
 

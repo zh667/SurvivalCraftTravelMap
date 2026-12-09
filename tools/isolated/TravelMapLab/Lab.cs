@@ -40,8 +40,36 @@ public class Lab : ModLoader
     static readonly List<string> notes = [];
     static double lastFrame;
     static List<double>? frameLog;
+    static readonly List<string> longFrames = [];
+    static string phase = "start";
+
+    // The sun mode holds the game's clock at this time of day (both editions: through TimeOfDayOffset).
+    static float? pinnedTime;
+
+    static void PinClock()
+    {
+        if (pinnedTime is not { } target || GameManager.Project is null) return;
+        var clock = GameManager.Project.FindSubsystem<SubsystemTimeOfDay>(false);
+        if (clock is null) return;
+        var difference = target - clock.TimeOfDay;
+        difference -= MathF.Round(difference);
+        if (MathF.Abs(difference) > 1e-5f) clock.TimeOfDayOffset += difference;
+    }
 
     static string packageVersion = "";
+
+    static float? texelCap;
+
+    /// <summary>
+    /// Where the lab reads its mode and writes its results: next to the exe on a PC; on a phone (the
+    /// game's folder on shared storage, reachable over adb) sctm-lab/ in the game's folder.
+    /// </summary>
+    static string LabDirectory => OperatingSystem.IsAndroid()
+        ? "/sdcard/Survivalcraft2.4_API1.9/sctm-lab"
+        : AppContext.BaseDirectory;
+
+    /// <summary>On a phone screenshots are skipped (they go to the gallery); frame times are what is measured.</summary>
+    static bool Phone => OperatingSystem.IsAndroid();
 
     public override void __ModInitialize()
     {
@@ -54,14 +82,33 @@ public class Lab : ModLoader
             return File.Exists(path) ? Assembly.LoadFrom(path) : null;
         };
 #endif
-        ApplyPatches();
-        var v = Path.Combine(AppContext.BaseDirectory, "lab-package-version.txt");
+        try
+        {
+            ApplyPatches();
+        }
+        catch (Exception e) when (Phone)
+        {
+            notes.Add("Harmony unavailable on this device: " + e.GetType().Name);
+        }
+
+        var v = Path.Combine(LabDirectory, "lab-package-version.txt");
         if (File.Exists(v)) packageVersion = File.ReadAllText(v).Trim();
 #if !TM_NET
         SettingsManager.FileAssociationEnabled = false;
 #endif
-        var m = Path.Combine(AppContext.BaseDirectory, "lab-mode.txt");
+        var m = Path.Combine(LabDirectory, "lab-mode.txt");
         if (File.Exists(m)) mode = File.ReadAllText(m).Trim();
+
+        // "zoom cap=1.0": compare texel caps (MiniMapTerrainTextureOptions.ScreenPixelsPerTexelCapOverride).
+        var capAt = mode.IndexOf(" cap=", StringComparison.Ordinal);
+        if (capAt > 0)
+        {
+            texelCap = float.Parse(mode[(capAt + 5)..], System.Globalization.CultureInfo.InvariantCulture);
+            mode = mode[..capAt];
+            typeof(TravelMapComponent).Assembly.GetType("SurvivalcraftTravelMap.UI.MiniMapTerrainTextureOptions")!
+                .GetProperty("ScreenPixelsPerTexelCapOverride", BindingFlags.Static | BindingFlags.NonPublic)!
+                .SetValue(null, texelCap);
+        }
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
@@ -73,7 +120,7 @@ public class Lab : ModLoader
     public override void OnLoadingFinished(List<Action> actions) =>
         actions.Add(() => { began = Time.RealTime; Window.Frame += Frame; });
 
-    static string Output => Path.Combine(AppContext.BaseDirectory, "lab-result.json");
+    static string Output => Path.Combine(LabDirectory, "lab-result.json");
 
     static void Finish(object result)
     {
@@ -88,14 +135,26 @@ public class Lab : ModLoader
         checks.Add(description);
     }
 
+    // A check that lets the run go on to its later steps (for a negative control); the run fails at its end.
+    static readonly List<string> softFailures = [];
+
+    static void SoftCheck(bool ok, string description)
+    {
+        if (ok) checks.Add(description);
+        else softFailures.Add("FAILED: " + description);
+    }
+
     static void Frame()
     {
         try
         {
             var now = Time.RealTime;
             if (frameLog is not null && lastFrame > 0) frameLog.Add((now - lastFrame) * 1000.0);
+            if (lastFrame > 0 && now - lastFrame > 0.25 && longFrames.Count < 40)
+                longFrames.Add($"{(now - lastFrame) * 1000.0:0} ms at {now - began:0.0} s during {phase}");
             lastFrame = now;
             if (now - began > 900) throw new TimeoutException("lab timed out");
+            PinClock();
             script ??= (mode switch
             {
                 "touch" => Touch(),
@@ -104,11 +163,19 @@ public class Lab : ModLoader
                 "upgrade-old" => UpgradeOld(),
                 "upgrade-new" => UpgradeNew(),
                 "attack" => Attack(),
+                "look" => Look(),
+                "colorcheck" => ColorCheck(),
+                "settings" => SettingsBatch(),
+                "zoom" => ZoomMode(),
+                "sleep" => SleepMode(),
+                "snowload" => SnowLoad(),
+                "travel" => Travel(),
                 _ => Season(),
             }).GetEnumerator();
             if (!script.MoveNext())
             {
-                Finish(new { passed = true, mode, checks, metrics, notes });
+                if (softFailures.Count > 0) throw new Exception(string.Join(" | ", softFailures));
+                Finish(new { passed = true, mode, checks, metrics, notes, longFrames });
                 return;
             }
 
@@ -121,9 +188,1179 @@ public class Lab : ModLoader
         }
         catch (Exception e)
         {
-            Finish(new { passed = false, mode, checks, metrics, notes, error = e.ToString() });
+            Finish(new { passed = false, mode, checks, metrics, notes, longFrames, error = e.ToString() });
         }
     }
+
+    // ---- zoom: how much the same land changes from one zoom to the next (against Diorama, where it hardly does) ----
+
+    /// <summary>
+    /// The user, 2026-12-07: the map flickers while the player sleeps (shadows not following the
+    /// sun). Asleep, the game runs 20 updates a frame and the day races by; this logs the minimap's
+    /// state every frame through a night's sleep and takes a picture every two seconds.
+    /// </summary>
+    static IEnumerable<bool> SleepMode()
+    {
+        foreach (var x in EnterWorld(Summer)) yield return x;
+        NoteDataRoot();
+        var settings = Field<TravelMapSettings>(Map, "_settings");
+        settings.UseDayNightTint = true;
+        settings.MapLook = MapLook.Shaded;
+        var spawn = data.ComponentPlayer.ComponentBody.Position;
+        for (var dz = -1; dz <= 1; dz++)
+        {
+            for (var dx = -1; dx <= 1; dx++)
+            {
+                phase = $"explore {dx},{dz}";
+                Teleport(new Vector3(spawn.X + (dx * 64), 120f, spawn.Z + (dz * 64)));
+                foreach (var x in Seconds(3)) yield return x;
+            }
+        }
+
+        Teleport(new Vector3(spawn.X, 120f, spawn.Z));
+        foreach (var x in Seconds(4)) yield return x;
+
+        // In bed on the ground: a fall or a splash would wake the player.
+        var groundTerrain = GameManager.Project.FindSubsystem<SubsystemTerrain>(true).Terrain;
+        Teleport(new Vector3(spawn.X, groundTerrain.GetTopHeight((int)MathF.Floor(spawn.X), (int)MathF.Floor(spawn.Z)) + 1.2f, spawn.Z));
+        foreach (var x in Seconds(3)) yield return x;
+        var info = GameManager.Project.FindSubsystem<SubsystemGameInfo>(true);
+        info.WorldSettings.TimeOfDayMode = TimeOfDayMode.Changing;
+        var clock = GameManager.Project.FindSubsystem<SubsystemTimeOfDay>(true);
+        var versionType = typeof(TileStoreMapPixelSource).Assembly.GetType("SurvivalcraftTravelMap.UI.IExploredMapTileVersionSource")!;
+        var source = typeof(TravelMapComponent).GetProperty("SurfacePixelSource", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(Map);
+        long Version() => source is null ? -1 : (long)versionType.GetProperty("MutationVersion")!.GetValue(source)!;
+        var baker = FieldOrNull(Map, "_reliefBaker");
+        int Baking() => baker?.GetType().GetProperty("PendingCount")?.GetValue(baker) is int n ? n : -1;
+        var updates = GameManager.Project.FindSubsystem<SubsystemUpdate>(true);
+        pinnedTime = 0.66f;
+        foreach (var x in Seconds(1)) yield return x;
+        pinnedTime = null;
+
+        var miniMap = Field<MiniMapRenderer>(Map, "_miniMap");
+        var flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        var modelField = typeof(MapSurfaceWidget).GetField("_terrainTextureModel", flags)!;
+        var textureField = typeof(MapSurfaceWidget).GetField("_terrainTexture", flags);
+        var glowField = typeof(MapSurfaceWidget).GetField("_glowTextureModel", flags);
+        var brightness = typeof(TravelMapComponent).GetMethod("GetMapBrightness", flags);
+        int Prop(object? o, string n) => o?.GetType().GetProperty(n, flags)?.GetValue(o) is int v ? v : -1;
+        float FProp(object? o, string n) => o?.GetType().GetProperty(n, flags)?.GetValue(o) is float v ? v : float.NaN;
+        var sleep = data.ComponentPlayer.ComponentSleep;
+        var sleepFactor = sleep.GetType().GetProperty("SleepFactor");
+        sleep.GetType().GetMethod("Sleep")!.Invoke(sleep, [true]);
+        var log = new List<object>();
+        var shots = new List<string>();
+        var started = Time.RealTime;
+        var last = started;
+        var nextShot = started + 37;
+        var shot = 0;
+        var wakes = 0;
+
+        // Growing plants and flowing water, stood in for: a block 6 below the ground changes every
+        // 2 s in three chunks on the minimap. The map shows the ground's top, so nothing it draws
+        // changes, but each change has the chunk recorded again (2026-12-09: the patches that
+        // still flashed while the player slept).
+        var hidden = new[] { (24, 24), (-40, 8), (8, -40) }
+            .Select(o => ((int)MathF.Floor(spawn.X) + o.Item1, (int)MathF.Floor(spawn.Z) + o.Item2))
+            .Select(p => (p.Item1, groundTerrain.GetTopHeight(p.Item1, p.Item2) - 6, p.Item2))
+            .ToArray();
+        var subsystemTerrain = GameManager.Project.FindSubsystem<SubsystemTerrain>(true);
+        var nextHidden = started + 3;
+        var hiddenChanges = 0;
+        object? lastTexture = null;
+        var textureChanges = 0;
+        frameLog = [];
+        lock (RecordCountPatch.Counts) RecordCountPatch.Counts.Clear();
+        phase = "sleep";
+        while (Time.RealTime - started < 50)
+        {
+            var model = modelField.GetValue(miniMap);
+            var texture = textureField?.GetValue(miniMap);
+            if (!ReferenceEquals(texture, lastTexture)) { textureChanges++; lastTexture = texture; }
+            var glow = glowField?.GetValue(miniMap);
+            long sum = 0;
+            if (model?.GetType().GetProperty("Pixels")?.GetValue(model) is SurvivalcraftTravelMap.Map.Rgba32[] pixels)
+            {
+                for (var i = 0; i < pixels.Length; i += 5)
+                {
+                    var c = pixels[i];
+                    sum = (sum * 31) + c.R + (c.G << 8) + (c.B << 16) + (c.A << 24);
+                }
+            }
+
+            log.Add(new
+            {
+                pixelSum = sum,
+                version = Version(),
+                baking = Baking(),
+                t = Math.Round(Time.RealTime - started, 3),
+                frameMs = Math.Round((Time.RealTime - last) * 1000, 1),
+                tod = Math.Round(clock.TimeOfDay, 4),
+                upf = updates.UpdatesPerFrame,
+                asleep = sleep.IsSleeping,
+                sleepFactor = sleepFactor?.GetValue(sleep) is float f ? Math.Round(f, 2) : -1,
+                visible = miniMap.IsVisible,
+                brightness = brightness?.Invoke(Map, null) is float b ? Math.Round(b, 3) : -1,
+                rotation = Math.Round(miniMap.Transform.RotationRadians, 4),
+                bpp = Math.Round(miniMap.Transform.BlocksPerPixel, 3),
+                size = Prop(model, "TextureSize"),
+                height = Prop(model, "TextureHeight"),
+                texel = Prop(model, "TexelBlocks"),
+                perBlock = Prop(model, "TexelsPerBlock"),
+                dirty = Prop(model, "DirtyCellCount"),
+                empty = Prop(model, "EmptyCellCount"),
+                screenPerUnit = Math.Round(FProp(model, "ScreenPixelsPerUnit"), 3),
+                glowSize = Prop(glow, "TextureSize"),
+                glowDirty = Prop(glow, "DirtyCellCount"),
+                textureChanges,
+            });
+            last = Time.RealTime;
+            // No pictures while asleep (a capture repaints the minimap: the lab's own doing), three after.
+            if (!sleep.IsSleeping && Time.RealTime >= nextShot && !Phone && shot < 3)
+            {
+                var name = $"sleep_{shot++:00}";
+                Shot(name);
+                shots.Add(name);
+                nextShot = Time.RealTime + 2;
+            }
+
+            if (sleep.IsSleeping && Time.RealTime >= nextHidden && Time.RealTime - started < 33)
+            {
+                nextHidden = Time.RealTime + 2;
+                foreach (var (hx, hy, hz) in hidden)
+                {
+                    subsystemTerrain.ChangeCell(hx, hy, hz, hiddenChanges % 2 == 0 ? 3 : 2);
+                }
+
+                hiddenChanges++;
+            }
+
+            // Kept asleep for 35 s (the game wakes a creative player at once in the morning), then awake.
+            if (!sleep.IsSleeping && Time.RealTime - started < 35)
+            {
+                sleep.GetType().GetMethod("Sleep")!.Invoke(sleep, [true]);
+                wakes++;
+            }
+
+            yield return true;
+        }
+
+        frameLog = null;
+        metrics["sleepLog"] = log;
+        metrics["sleepShots"] = shots;
+        metrics["sleepWakes"] = wakes;
+        metrics["hiddenChanges"] = hiddenChanges;
+        lock (RecordCountPatch.Counts) metrics["recordResults"] = new Dictionary<string, int>(RecordCountPatch.Counts);
+        Check(log.Count > 100, $"logged {log.Count} frames asleep");
+    }
+
+    static IEnumerable<bool> ZoomMode()
+    {
+        foreach (var x in EnterWorld(Summer)) yield return x;
+        NoteDataRoot();
+        var settings = Field<TravelMapSettings>(Map, "_settings");
+        settings.ShowCreatureMarkers = false;
+        settings.UseDayNightTint = true;
+        settings.MapLook = MapLook.Shaded;
+        var spawn = data.ComponentPlayer.ComponentBody.Position;
+        for (var dz = -2; dz <= 2; dz++)
+        {
+            for (var dx = -2; dx <= 2; dx++)
+            {
+                phase = $"explore {dx},{dz}";
+                Teleport(new Vector3(spawn.X + (dx * 64), 120f, spawn.Z + (dz * 64)));
+                foreach (var x in Seconds(3)) yield return x;
+            }
+        }
+
+        Teleport(new Vector3(spawn.X, 120f, spawn.Z));
+        foreach (var x in Seconds(4)) yield return x;
+        if (FieldOrNull(Map, "_reliefBaker") is { } baker)
+        {
+            var pendingRelief = baker.GetType().GetProperty("PendingCount")!;
+            foreach (var x in Until(() => (int)pendingRelief.GetValue(baker)! == 0, 90, "relief bake idle")) yield return x;
+        }
+
+        var info = GameManager.Project.FindSubsystem<SubsystemGameInfo>(true);
+        info.WorldSettings.TimeOfDayMode = TimeOfDayMode.Changing;
+        var clock = GameManager.Project.FindSubsystem<SubsystemTimeOfDay>(true);
+        var source = (TileStoreMapPixelSource?)typeof(TravelMapComponent)
+            .GetProperty("SurfacePixelSource", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(Map);
+        var layer = source is null ? null : typeof(TileStoreMapPixelSource).GetProperty("LiveLight", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(source);
+        int Pending() => layer is null ? 0 : (int)layer.GetType().GetProperty("PendingCount")!.GetValue(layer)!;
+        var follow = typeof(TravelMapSettings).GetProperty("ShadowsFollowSun");
+        var center = new Vector2(MathF.Floor(spawn.X) + 0.5f, MathF.Floor(spawn.Z) + 0.5f);
+        var shots = new List<object>();
+        foreach (var (config, live, time) in new[] { ("fixed", false, clock.Midday), ("live", true, clock.Midday - 0.15f) })
+        {
+            if (follow is null && live) continue;
+            follow?.SetValue(settings, live);
+            pinnedTime = time;
+            foreach (var x in Seconds(2)) yield return x;
+            foreach (var zoom in new[] { 0.25f, 0.35f, 0.5f, 0.7f, 0.95f, 1.05f, 1.3f, 1.45f, 1.9f, 2.1f, 2.6f, 2.9f, 4f, 0.125f, 0.0625f })
+            {
+                phase = $"zoom {config} {zoom}";
+                var dialog = OpenLargeMap(center);
+                var mapSettings = FieldOrNull(dialog, "_settings")!;
+                mapSettings.GetType().GetProperty("LargeMapBlocksPerPixel")!.SetValue(mapSettings, zoom);
+                foreach (var x in Seconds(1)) yield return x;
+                dialog.GetType().GetMethod("ResetToWorld")!.Invoke(dialog, [new System.Numerics.Vector2(center.X, center.Y)]);
+                var surface = Field<MapSurfaceWidget>(dialog, "_surface");
+                var modelField = typeof(MapSurfaceWidget).GetField("_terrainTextureModel", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                int Dirty() => modelField.GetValue(surface) is { } m ? (int)m.GetType().GetProperty("DirtyCellCount", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(m)! : -1;
+                var started = Time.RealTime;
+                foreach (var x in Seconds(1.5)) yield return x;
+                while (Time.RealTime - started < 20 && !(Dirty() == 0 && Pending() == 0)) yield return true;
+                foreach (var x in Seconds(1)) yield return x;
+                var transform = surface.Transform;
+                Vector2 At(float wx, float wz)
+                {
+                    var local = transform.WorldToScreen(new System.Numerics.Vector2(wx, wz));
+                    return surface.WidgetToScreen(new Vector2(local.X, local.Y));
+                }
+
+                var a = At(center.X - 64, center.Y - 64);
+                var b = At(center.X + 64, center.Y + 64);
+                var size = Window.Size;
+                var name = $"zoom_{config}_{zoom:0.00}.png";
+                SettingsManager.ShowGuiInScreenshots = true;
+                SettingsManager.ShowLogoInScreenshots = false;
+                phase = $"zoom {config} {zoom} shot";
+                if (!Phone) ScreenCaptureManager.Capture(size.X > 0 ? size.X : 1280, size.Y > 0 ? size.Y : 720, name);
+                var model = modelField.GetValue(surface);
+                int MProp(string n) => model?.GetType().GetProperty(n, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(model) is int v ? v : -1;
+                shots.Add(new { name, config, zoom, blocksPerPixel = transform.BlocksPerPixel, fillSeconds = Math.Round(Time.RealTime - started, 2), minus64 = new[] { a.X, a.Y }, plus64 = new[] { b.X, b.Y }, textureSize = MProp("TextureSize"), textureHeight = MProp("TextureHeight"), texelBlocks = MProp("TexelBlocks"), texelsPerBlock = MProp("TexelsPerBlock"), dirty = Dirty(), pending = Pending(), baked = layer is null ? -1L : (long)layer.GetType().GetProperty("BakedCount")!.GetValue(layer)! });
+                yield return true;
+                yield return true;
+                CloseLargeMap();
+                foreach (var x in Seconds(0.5)) yield return x;
+            }
+        }
+
+        // A pinch: 0.25 -> 4 blocks a pixel over 4 s, a pause, and back, frame by frame.
+        follow?.SetValue(settings, false);
+        pinnedTime = clock.Midday;
+        {
+            phase = "zoom sweep";
+            var dialog = OpenLargeMap(center);
+            var mapSettings = FieldOrNull(dialog, "_settings")!;
+            var bppProp = mapSettings.GetType().GetProperty("LargeMapBlocksPerPixel")!;
+            bppProp.SetValue(mapSettings, 0.25f);
+            foreach (var x in Seconds(1)) yield return x;
+            dialog.GetType().GetMethod("ResetToWorld")!.Invoke(dialog, [new System.Numerics.Vector2(center.X, center.Y)]);
+            var surface = Field<MapSurfaceWidget>(dialog, "_surface");
+            var modelField = typeof(MapSurfaceWidget).GetField("_terrainTextureModel", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            foreach (var x in Seconds(4)) yield return x;
+            var sweep = new List<object>();
+            var sweepShots = new List<object>();
+            var uploadProp = typeof(MapSurfaceWidget).GetProperty("LastTerrainUploadMilliseconds", BindingFlags.Instance | BindingFlags.NonPublic);
+            var lastUpload = -1.0;
+            double UploadMs()
+            {
+                // The upload of this frame, if there was one (the property keeps the last one's time).
+                var ms = uploadProp?.GetValue(surface) is double v ? v : -1;
+                var fresh = ms != lastUpload ? Math.Round(ms, 2) : 0;
+                lastUpload = ms;
+                return fresh;
+            }
+            var t0 = Time.RealTime;
+            var last = t0;
+            var shotAt = new Queue<double>([1.3, 2.6, 6.0, 7.3, 8.6]);
+            while (Time.RealTime - t0 < 12)
+            {
+                var t = Time.RealTime - t0;
+                var bpp = t < 4 ? 0.25f * MathF.Pow(16f, (float)(t / 4)) : t < 6 ? 4f : t < 10 ? 4f * MathF.Pow(1f / 16f, (float)((t - 6) / 4)) : 0.25f;
+                bppProp.SetValue(mapSettings, bpp);
+                var model = modelField.GetValue(surface);
+                int MProp(string n) => model?.GetType().GetProperty(n, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(model) is int v ? v : -1;
+                sweep.Add(new { t = Math.Round(t, 3), bpp = Math.Round(bpp, 3), frameMs = Math.Round((Time.RealTime - last) * 1000, 1), texelBlocks = MProp("TexelBlocks"), texelsPerBlock = MProp("TexelsPerBlock"), textureSize = MProp("TextureSize"), textureHeight = MProp("TextureHeight"), dirty = MProp("DirtyCellCount"), empty = MProp("EmptyCellCount"), uploadMs = UploadMs() });
+                last = Time.RealTime;
+                if (shotAt.Count > 0 && t >= shotAt.Peek() && !Phone)
+                {
+                    shotAt.Dequeue();
+                    var transform = surface.Transform;
+                    Vector2 At(float wx, float wz)
+                    {
+                        var local = transform.WorldToScreen(new System.Numerics.Vector2(wx, wz));
+                        return surface.WidgetToScreen(new Vector2(local.X, local.Y));
+                    }
+
+                    var a = At(center.X - 64, center.Y - 64);
+                    var b = At(center.X + 64, center.Y + 64);
+                    var size = Window.Size;
+                    var name = $"sweep_{t:0.0}.png";
+                    ScreenCaptureManager.Capture(size.X > 0 ? size.X : 1280, size.Y > 0 ? size.Y : 720, name);
+                    sweepShots.Add(new { name, t, bpp, blocksPerPixel = transform.BlocksPerPixel, minus64 = new[] { a.X, a.Y }, plus64 = new[] { b.X, b.Y }, texelBlocks = MProp("TexelBlocks"), texelsPerBlock = MProp("TexelsPerBlock"), dirty = MProp("DirtyCellCount") });
+                    t0 += Time.RealTime - last;
+                    last = Time.RealTime;
+                }
+
+                yield return true;
+            }
+
+            metrics["zoomSweep"] = sweep;
+            metrics["texelCap"] = texelCap ?? -1f;
+            metrics["managedMb"] = Math.Round(GC.GetTotalMemory(false) / 1048576.0, 1);
+            metrics["processMb"] = Math.Round(System.Diagnostics.Process.GetCurrentProcess().WorkingSet64 / 1048576.0, 1);
+            metrics["zoomSweepShots"] = sweepShots;
+            CloseLargeMap();
+        }
+
+        pinnedTime = null;
+        metrics["zoomShots"] = shots;
+        metrics["center"] = $"{center.X},{center.Y}";
+    }
+
+    // ---- settings: the 2.9.1 settings batch (Diorama-style settings), pictures, checks and frame costs ----
+
+    static IEnumerable<bool> SettingsBatch()
+    {
+        foreach (var x in EnterWorld(Summer)) yield return x;
+        NoteDataRoot();
+        var settings = Field<TravelMapSettings>(Map, "_settings");
+        var terrain = GameManager.Project.FindSubsystem<SubsystemTerrain>(true);
+        var spawn = data.ComponentPlayer.ComponentBody.Position;
+        var sx = (int)MathF.Floor(spawn.X);
+        var sz = (int)MathF.Floor(spawn.Z);
+        int Top(int x, int z) => terrain.Terrain.GetTopHeight(x, z);
+
+        // Map the area first (3 x 3 steps of 64 blocks).
+        for (var dz = -1; dz <= 1; dz++)
+        {
+            for (var dx = -1; dx <= 1; dx++)
+            {
+                phase = $"explore {dx},{dz}";
+                Teleport(new Vector3(spawn.X + (dx * 64), 120f, spawn.Z + (dz * 64)));
+                foreach (var x in Seconds(3)) yield return x;
+            }
+        }
+
+        // Back over the spawn until its chunks are loaded (Top is 0 before that), then stand on the ground there.
+        Teleport(new Vector3(spawn.X, 120f, spawn.Z));
+        for (var wait = 0; wait < 20 && Top(sx, sz) < 8; wait++)
+        {
+            foreach (var x in Seconds(0.5)) yield return x;
+        }
+
+        foreach (var x in Seconds(2)) yield return x;
+        Check(Top(sx, sz) >= 8, $"the spawn's ground is loaded (top {Top(sx, sz)})");
+
+        // Saved points in a ring 25 and 70 blocks away (16), plus 8 far ones.
+        var ground = new Vector3(sx + 0.5f, Top(sx, sz) + 1.05f, sz + 0.5f);
+        Teleport(ground);
+        var repository = FieldOrNull(Map, "_waypointRepository")!;
+        var add = repository.GetType().GetMethod("Add")!;
+        var setColor = repository.GetType().GetMethod("SetColor")!;
+        for (var i = 0; i < 24; i++)
+        {
+            var angle = i * MathF.PI / 4f + (i >= 8 ? 0.4f : 0f);
+            var r = i < 8 ? 25f : i < 16 ? 70f : 400f;
+            var wx = (int)MathF.Floor(ground.X + (r * MathF.Cos(angle)));
+            var wz = (int)MathF.Floor(ground.Z + (r * MathF.Sin(angle)));
+            var point = add.Invoke(repository, [$"点{i + 1}", new System.Numerics.Vector3(wx + 0.5f, (Top(wx, wz) is > 8 and var t ? t : (int)ground.Y) + 1f, wz + 0.5f)])!;
+            setColor.Invoke(repository, [(Guid)point.GetType().GetProperty("Id")!.GetValue(point)!, i % 9]);
+        }
+
+        Map.GetType().GetField("_waypoints", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(Map, repository.GetType().GetMethod("GetAll")!.Invoke(repository, null));
+        data.SpawnPosition = new Vector3(ground.X + 12f, ground.Y, ground.Z + 8f);
+        foreach (var x in Seconds(3)) yield return x;
+
+        // Frame cost: everything new off, then everything on (minimap visible, standing still).
+        void AllNew(bool on)
+        {
+            settings.ShowWaypointsInWorld = on;
+            settings.ShowWaypointBeams = on;
+            settings.ShowChunkGrid = on;
+            settings.ShowSpawnMarker = on;
+            settings.MiniMapOpacity = on ? 0.6f : 1f;
+            settings.PlayerArrowColor = on ? 1 : 0;
+            settings.PlayerArrowScale = on ? 1.4f : 1f;
+            settings.MapTextScale = on ? 1.4f : 1f;
+            settings.WaypointLabelMode = on ? 1 : 0;
+        }
+
+        // Look straight ahead (the multiplayer edition starts looking at the ground), so the world pictures show points.
+        data.ComponentPlayer.ComponentLocomotion.LookAngles = Vector2.Zero;
+        AllNew(false);
+        phase = "frames off";
+        foreach (var x in Seconds(2)) yield return x;
+        frameLog = [];
+        foreach (var x in Seconds(10)) yield return x;
+        metrics["frames_newOff"] = Stats(frameLog);
+        Shot("settings_world_off");
+        Shot("settings_minimap_off");
+        phase = "after shots";
+        frameLog = [];
+        foreach (var x in Seconds(1)) yield return x;
+        metrics["worstFrameRightAfterTwoShots"] = Math.Round(frameLog.Max(), 1);
+        // One at a time, to see which one costs a long frame when it comes on.
+        var steps = new (string Name, Action Apply)[]
+        {
+            ("worldPoints", () => settings.ShowWaypointsInWorld = true),
+            ("beams", () => settings.ShowWaypointBeams = true),
+            ("chunkGrid", () => settings.ShowChunkGrid = true),
+            ("spawnMarker", () => settings.ShowSpawnMarker = true),
+            ("opacity", () => settings.MiniMapOpacity = 0.6f),
+            ("arrow", () => { settings.PlayerArrowColor = 1; settings.PlayerArrowScale = 1.4f; }),
+            ("textScale", () => settings.MapTextScale = 1.4f),
+            ("labelsAlways", () => settings.WaypointLabelMode = 1),
+        };
+        var stepCosts = new Dictionary<string, object>();
+        foreach (var (name, apply) in steps)
+        {
+            phase = "on: " + name;
+            apply();
+            frameLog = [];
+            foreach (var x in Seconds(1.5)) yield return x;
+            var worst = frameLog.Count == 0 ? 0 : frameLog.Max();
+            stepCosts[name] = Math.Round(worst, 1);
+        }
+
+        metrics["worstFrameAfterEachStep"] = stepCosts;
+
+        // Where the first draw's long frame comes from: off and on again, then names never drawn before (new Chinese
+        // characters, then plain ASCII). The list is swapped in as the component would after a rename.
+        var waypointsField = Map.GetType().GetField("_waypoints", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var original = (System.Collections.IList)waypointsField.GetValue(Map)!;
+        var withName = original[0]!.GetType().GetMethod("<Clone>$")!;
+        object Renamed(Func<int, string> name)
+        {
+            var list = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(original[0]!.GetType()))!;
+            for (var i = 0; i < original.Count; i++)
+            {
+                var copy = withName.Invoke(original[i], null)!;
+                copy.GetType().GetProperty("Name")!.SetValue(copy, name(i));
+                list.Add(copy);
+            }
+
+            return list;
+        }
+
+        var firstDraw = new Dictionary<string, object>();
+        foreach (var (name, apply) in new (string, Action)[]
+        {
+            ("offAndOn", () => { settings.ShowWaypointsInWorld = false; }),
+            ("onAgain", () => { settings.ShowWaypointsInWorld = true; }),
+            ("newChinese", () => waypointsField.SetValue(Map, Renamed(i => "鹰隼雁鹤鸥鹭鸽鹊燕雀鸾凤麒麟貔貅狻猊螭蛟鲲鹏犀象豹".Substring(i % 24, 1) + "营"))),
+            ("newAscii", () => waypointsField.SetValue(Map, Renamed(i => $"Camp{i + 100}"))),
+        })
+        {
+            phase = "first draw: " + name;
+            apply();
+            frameLog = [];
+            foreach (var x in Seconds(1.5)) yield return x;
+            firstDraw[name] = Math.Round(frameLog.Count == 0 ? 0 : frameLog.Max(), 1);
+        }
+
+        metrics["worstFrameFirstDraw"] = firstDraw;
+        waypointsField.SetValue(Map, original);
+        AllNew(true);
+        phase = "frames on";
+        foreach (var x in Seconds(2)) yield return x;
+        frameLog = [];
+        foreach (var x in Seconds(10)) yield return x;
+        metrics["frames_newOn"] = Stats(frameLog);
+        metrics["groundPosition"] = $"{ground.X:0.0},{ground.Y:0.00},{ground.Z:0.0} now {data.ComponentPlayer.ComponentBody.Position.Y:0.00}";
+        Shot("settings_world_on");
+
+        // Saved point drawing alone, timed over many draws.
+        var drawer = FieldOrNull(Map, "_worldWaypoints");
+        metrics["worldWaypointsBroken"] = Map.GetType().GetField("_worldWaypointsBroken", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(Map)!;
+        Check(!(bool)metrics["worldWaypointsBroken"], "saved points in the world draw without error");
+
+        // Turned to face a point north-east and one near the ground, then without beams.
+        settings.ShowWaypointBeams = false;
+        foreach (var x in Seconds(1)) yield return x;
+        Shot("settings_world_nobeam");
+        settings.ShowWaypointBeams = true;
+
+        // Enlarged minimap (as a long press does on a phone).
+        var miniMap = Field<MiniMapRenderer>(Map, "_miniMap");
+        miniMap.TouchEnlarged = true;
+        foreach (var x in Seconds(2)) yield return x;
+        Check(miniMap.IsEnlarged && miniMap.EffectiveSize == (int)MathF.Round(settings.MiniMapSize * settings.MiniMapEnlargeScale), $"minimap enlarged to {miniMap.EffectiveSize}");
+        Shot("settings_minimap_enlarged");
+        miniMap.TouchEnlarged = false;
+        foreach (var x in Seconds(1)) yield return x;
+        Check(!miniMap.IsEnlarged, "minimap back to its size");
+
+        // The same with fingers, through the engine's touch list: a tap opens the large map, a long press enlarges
+        // the minimap (and its release opens nothing), a second long press shrinks it.
+        bool LargeMapOpen() => DialogsManager.Dialogs.Contains(Field<Dialog>(Map, "_largeMapDialog"));
+        Vector2 MapCenter() => miniMap.WidgetToScreen(miniMap.ActualSize / 2f);
+        var touchLog = new List<string>();
+        metrics["minimapTouches"] = touchLog;
+        Press(70, MapCenter());
+        yield return true; yield return true; yield return true;
+        Release(70, MapCenter());
+        foreach (var x in Seconds(0.5)) yield return x;
+        touchLog.Add($"tap: largeMap {LargeMapOpen()} enlarged {miniMap.TouchEnlarged}");
+        Check(LargeMapOpen() && !miniMap.TouchEnlarged, "a tap on the minimap opens the large map");
+        CloseLargeMap();
+        foreach (var x in Seconds(0.5)) yield return x;
+        for (var round = 0; round < 2; round++)
+        {
+            var at = MapCenter();
+            Press(71 + round, at);
+            var frame = 0;
+            foreach (var x in Seconds(0.9, () =>
+            {
+                if (round == 0 && frame++ % 6 == 0)
+                {
+                    var input = miniMap.Input;
+                    var engineTouches = string.Join(",", Engine.Input.Touch.TouchLocations.Select(t => $"{t.Id}:{t.State}"));
+                    var widgetTouches = string.Join(",", input.TouchLocations.Select(t => $"{t.Id}:{t.State}"));
+                    touchLog.Add($"t{Time.FrameStartTime:0.00} hold {input.Hold?.ToString() ?? "-"} holdTime {input.HoldTime:0.00} press {input.Press?.ToString() ?? "-"} engine [{engineTouches}] widget [{widgetTouches}] device {input.Devices} enlarged {miniMap.TouchEnlarged} hit {miniMap.HitTestGlobal(at) == miniMap} mouseVisible {Engine.Input.Mouse.IsMouseVisible}");
+                }
+            })) yield return x;
+            var whileHeld = miniMap.TouchEnlarged;
+            Release(71 + round, at);
+            foreach (var x in Seconds(0.6)) yield return x;
+            touchLog.Add($"long press {round + 1}: enlarged while held {whileHeld}, after {miniMap.TouchEnlarged}, size {miniMap.EffectiveSize}, largeMap {LargeMapOpen()}");
+            Check(miniMap.TouchEnlarged == (round == 0) && whileHeld == (round == 0) && !LargeMapOpen(),
+                $"long press {round + 1} {(round == 0 ? "enlarges" : "shrinks")} the minimap without opening the large map");
+            if (round == 0) Shot("settings_minimap_longpress");
+        }
+
+        metrics["minimapTouches"] = touchLog;
+
+        // Large map: grid, spawn house, coloured points with names; frames with the grid on and off.
+        var dialog = OpenLargeMap(new Vector2(ground.X, ground.Z));
+        var mapSettings = FieldOrNull(dialog, "_settings")!;
+        mapSettings.GetType().GetProperty("LargeMapBlocksPerPixel")!.SetValue(mapSettings, 0.5f);
+        foreach (var x in Seconds(3)) yield return x;
+        frameLog = [];
+        foreach (var x in Seconds(6)) yield return x;
+        metrics["frames_large_gridOn"] = Stats(frameLog);
+        Shot("settings_large_grid");
+        settings.ShowChunkGrid = false;
+        frameLog = [];
+        foreach (var x in Seconds(6)) yield return x;
+        metrics["frames_large_gridOff"] = Stats(frameLog);
+        settings.ShowChunkGrid = true;
+
+        // The settings page, scrolled through.
+        var settingsWidget = Field<Widget>(dialog, "_settingsWidget");
+        settingsWidget.IsVisible = true;
+        foreach (var x in Seconds(1)) yield return x;
+        var scroll = FindScroll(settingsWidget);
+        var shots = 0;
+        if (scroll is not null)
+        {
+            for (var position = 0f; position < 4000f && shots < 12; position += 300f, shots++)
+            {
+                scroll.ScrollPosition = position;
+                foreach (var x in Seconds(0.6)) yield return x;
+                if (shots > 0 && MathF.Abs(scroll.ScrollPosition - (position - 300f)) < 1f) break;
+                Shot($"settings_page_{shots:00}");
+            }
+        }
+
+        metrics["settingsPageShots"] = shots;
+        settingsWidget.IsVisible = false;
+        CloseLargeMap();
+        foreach (var x in Seconds(1)) yield return x;
+
+        // Automatic cave view: a room 20 blocks under the spawn's ground; in, out, and a hand-picked view.
+        var view = FieldOrNull(Map, "_mapViewState")!;
+        string Mode() => view.GetType().GetProperty("Mode")!.GetValue(view)!.ToString()!;
+        var gy = Top(sx, sz);
+        for (var y = gy - 22; y <= gy - 19; y++)
+            for (var dz = -2; dz <= 2; dz++)
+                for (var dx = -2; dx <= 2; dx++)
+                    terrain.ChangeCell(sx + dx, y, sz + dz, 0);
+        var below = new Vector3(sx + 0.5f, gy - 21.95f, sz + 0.5f);
+
+        // Off by default (the user, 2026-12-07; the default itself is a unit test, a test copy may
+        // keep an earlier run's settings): underground the maps then stay on the surface.
+        settings.AutoCaveView = false;
+        Teleport(below);
+        foreach (var x in Seconds(1.5)) yield return x;
+        metrics["caveAuto_offIn"] = Mode();
+        Check(Mode() == "Surface", $"with it off the maps stay on the surface underground ({Mode()})");
+        Teleport(new Vector3(sx + 0.5f, gy + 1.5f, sz + 0.5f));
+        foreach (var x in Seconds(1.5)) yield return x;
+        settings.AutoCaveView = true;
+        Teleport(below);
+        foreach (var x in Seconds(1.5)) yield return x;
+        metrics["caveAuto_in"] = Mode();
+        Check(Mode() == "Cave", $"underground the maps switch to the caves ({Mode()})");
+        Shot("settings_minimap_cave");
+        view.GetType().GetMethod("ShowSurface")!.Invoke(view, null);
+        view.GetType().GetMethod("MarkChosenByHand")!.Invoke(view, null);
+        foreach (var x in Seconds(1.5)) yield return x;
+        Check(Mode() == "Surface", $"a view picked by hand holds underground ({Mode()})");
+        var detector = FieldOrNull(Map, "_autoCave")!;
+        string CaveState()
+        {
+            var p = data.ComponentPlayer.ComponentBody.Position;
+            var eye = (int)MathF.Floor(p.Y + (data.ComponentPlayer.ComponentBody.BoxSize.Y * 0.9f));
+            var solid = new List<int>();
+            for (var y = eye + 1; y <= eye + 48; y++)
+            {
+                var v = terrain.Terrain.GetCellValue((int)MathF.Floor(p.X), y, (int)MathF.Floor(p.Z));
+                var c = Terrain.ExtractContents(v);
+                if (c != 0 && BlocksManager.Blocks[c].IsCollidable_(v)) solid.Add(y - eye);
+            }
+            var held = view.GetType().GetField("_chosenWhileUnderground", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view);
+            return $"pos {p.X:0.0},{p.Y:0.00},{p.Z:0.0} eye {eye} solid above +[{string.Join(",", solid.Take(8))}] detector {detector.GetType().GetProperty("Underground")!.GetValue(detector)} held {held?.ToString() ?? "-"} mode {Mode()}";
+        }
+
+        Teleport(ground);
+        foreach (var x in Seconds(1.5)) yield return x;
+        metrics["caveAuto_outAfterHand"] = CaveState();
+        Teleport(below);
+        foreach (var x in Seconds(1.5)) yield return x;
+        metrics["caveAuto_inAgain"] = CaveState();
+        Check(Mode() == "Cave", $"going in again switches to the caves ({Mode()})");
+        Teleport(ground);
+        foreach (var x in Seconds(1.5)) yield return x;
+        metrics["caveAuto_out"] = Mode();
+        Check(Mode() == "Surface", $"out in the open the maps go back to the surface ({Mode()})");
+
+        // Under a 1-block roof: still the surface.
+        for (var dz = -2; dz <= 2; dz++)
+            for (var dx = -2; dx <= 2; dx++)
+                terrain.ChangeCell(sx + dx, (int)ground.Y + 3, sz + dz, 3);
+        foreach (var x in Seconds(1.5)) yield return x;
+        Check(Mode() == "Surface", $"a roof is not a cave ({Mode()})");
+        _ = drawer;
+    }
+
+    static ScrollPanelWidget? FindScroll(Widget widget)
+    {
+        if (widget is ScrollPanelWidget scroll) return scroll;
+        if (widget is ContainerWidget container)
+            foreach (var child in container.Children)
+                if (FindScroll(child) is { } found) return found;
+        return null;
+    }
+
+    // ---- look: before/after pictures of the map's colours -------------------------------------
+
+    /// <summary>
+    /// Explores a fixed-seed area, then photographs the minimap and the large map by day and by night.
+    /// Nothing is checked beyond the run itself: the pictures are compared between packages by eye.
+    /// </summary>
+    static IEnumerable<bool> Look()
+    {
+        foreach (var x in EnterWorld(Summer)) yield return x;
+        NoteDataRoot();
+        var settings = Field<TravelMapSettings>(Map, "_settings");
+        settings.ShowCreatureMarkers = false;
+        settings.UseDayNightTint = true;
+        var lookProperty = settings.GetType().GetProperty("MapLook");
+        var spawn = data.ComponentPlayer.ComponentBody.Position;
+        var terrain = GameManager.Project.FindSubsystem<SubsystemTerrain>(true);
+
+        // Something to cast a shadow and something to glow: a 25-block granite pillar east-south of
+        // the spawn and a ring of torches around it, on the ground as generated.
+        var sx = (int)MathF.Floor(spawn.X);
+        var sz = (int)MathF.Floor(spawn.Z);
+        int Top(int x, int z) => terrain.Terrain.GetTopHeight(x, z);
+        for (var dz = 0; dz < 3; dz++)
+        {
+            for (var dx = 0; dx < 3; dx++)
+            {
+                var px = sx + 6 + dx;
+                var pz = sz + 6 + dz;
+                var ground = Top(px, pz);
+                for (var y = ground + 1; y <= ground + 25; y++) terrain.ChangeCell(px, y, pz, 3);
+            }
+        }
+
+        // Torches standing on dry ground (data 4: on a floor), the nearest land to a few spots.
+        var torches = new List<string>();
+        foreach (var (dx, dz) in new[] { (-6, -6), (-6, 0), (0, -6), (-10, -3), (-3, -10), (12, -4) })
+        {
+            for (var r = 0; r < 6; r++)
+            {
+                var tx = sx + dx + r;
+                var tz = sz + dz;
+                var top = Top(tx, tz);
+                var below = terrain.Terrain.GetCellContents(tx, top, tz);
+                if (below is 18 or 31 or 0) continue;
+                terrain.ChangeCell(tx, top + 1, tz, Terrain.ReplaceData(31, 4));
+                torches.Add($"{tx},{top + 1},{tz}:{terrain.Terrain.GetCellContents(tx, top + 1, tz)}");
+                break;
+            }
+        }
+
+        metrics["torches"] = torches;
+
+        foreach (var x in Seconds(2)) yield return x;
+        frameLog = [];
+        const int step = 64;
+        for (var dz = -2; dz <= 2; dz++)
+        {
+            for (var dx = -2; dx <= 2; dx++)
+            {
+                phase = $"explore {dx},{dz}";
+                Teleport(new Vector3(spawn.X + (dx * step), 120f, spawn.Z + (dz * step)));
+                foreach (var x in Seconds(4)) yield return x;
+            }
+        }
+
+        Teleport(new Vector3(spawn.X, 120f, spawn.Z));
+        foreach (var x in Seconds(6)) yield return x;
+        metrics["framesWhileExploring"] = Stats(frameLog);
+        frameLog = null;
+
+        // What was recorded around the spawn.
+        int known = 0, total = 0, shaded = 0, pits = 0, water = 0, glowing = 0;
+        for (var z = sz - 128; z < sz + 128; z += 2)
+        {
+            for (var x = sx - 128; x < sx + 128; x += 2)
+            {
+                var tile = Store.GetOrLoad((int)MathF.Floor(x / 64f), (int)MathF.Floor(z / 64f));
+                if (!tile.TryGetTerrainPixel(x - (64 * (int)MathF.Floor(x / 64f)), z - (64 * (int)MathF.Floor(z / 64f)), out var pixel)) continue;
+                total++;
+                var relief = pixel.GetType().GetProperty("Relief")?.GetValue(pixel);
+                if (relief is null) continue;
+                var t = relief.GetType();
+                if (!(bool)t.GetProperty("IsKnown")!.GetValue(relief)!) continue;
+                known++;
+                if ((byte)t.GetProperty("Sun")!.GetValue(relief)! < 128) shaded++;
+                if ((byte)t.GetProperty("Sky")!.GetValue(relief)! < 200) pits++;
+                if ((byte)t.GetProperty("WaterDepth")!.GetValue(relief)! > 0) water++;
+                if ((byte)t.GetProperty("Glow")!.GetValue(relief)! > 0) glowing++;
+            }
+        }
+
+        metrics["relief"] = new { total, known, inShadow = shaded, lowSky = pits, water, glowing };
+
+        // What recording one chunk costs (sampling plus relief), over the 5 x 5 chunks around the spawn.
+        var recorder = Field<ExplorationRecorder>(Map, "_explorationRecorder");
+        var timer = Stopwatch.StartNew();
+        var recorded = 0;
+        for (var round = 0; round < 2; round++)
+        {
+            for (var cz = -2; cz <= 2; cz++)
+            {
+                for (var cx = -2; cx <= 2; cx++)
+                {
+                    if (recorder.RecordChunk(new TerrainChunkCoordinate((sx >> 4) + cx, (sz >> 4) + cz)) == ExplorationRecordResult.Recorded) recorded++;
+                }
+            }
+        }
+
+        metrics["recordChunkMs"] = recorded == 0 ? -1 : Math.Round(timer.Elapsed.TotalMilliseconds / recorded, 3);
+
+        // And what working out one chunk's sun, sky and glow costs (2.9.1+, on a worker thread in game).
+        if (FieldOrNull(Map, "_reliefBaker") is { } baker)
+        {
+            var bake = baker.GetType().GetMethod("Bake")!;
+            var pending = baker.GetType().GetProperty("PendingCount")!;
+            // The game's own bake runs on a worker; wait until it is idle (one baker, one caller).
+            foreach (var x in Until(() => (int)pending.GetValue(baker)! == 0, 60, "relief bake idle")) yield return x;
+            foreach (var x in Seconds(1)) yield return x;
+            timer.Restart();
+            var baked = 0;
+            for (var cz = -2; cz <= 2; cz++)
+            {
+                for (var cx = -2; cx <= 2; cx++)
+                {
+                    if ((bool)bake.Invoke(baker, [new TerrainChunkCoordinate((sx >> 4) + cx, (sz >> 4) + cz)])!) baked++;
+                }
+            }
+
+            metrics["bakeChunkMs"] = baked == 0 ? -1 : Math.Round(timer.Elapsed.TotalMilliseconds / baked, 3);
+            foreach (var x in Seconds(3)) yield return x;
+        }
+
+        var info = GameManager.Project.FindSubsystem<SubsystemGameInfo>(true);
+        var looks = lookProperty is null
+            ? new object?[] { null }
+            // The oblique look was taken out before 2.9.1 shipped; its code stays, unreachable from settings.
+            : Enum.GetNames(lookProperty.PropertyType).Where(name => name != "Oblique").Cast<object?>().ToArray();
+        foreach (var lookName in looks)
+        {
+            var prefix = lookName is null ? "look" : "look_" + ((string)lookName).ToLowerInvariant();
+            if (lookName is not null) lookProperty!.SetValue(settings, Enum.Parse(lookProperty.PropertyType, (string)lookName));
+            phase = $"look {lookName}";
+            foreach (var (time, label) in new[] { (TimeOfDayMode.Day, "day"), (TimeOfDayMode.Night, "night") })
+            {
+                info.WorldSettings.TimeOfDayMode = time;
+                foreach (var x in Seconds(3)) yield return x;
+                Shot($"{prefix}_minimap_{label}");
+
+                // The mini map at its closest zoom (2.9.1: two texels a block with light on).
+                var miniZoom = settings.GetType().GetProperty("MiniMapBlocksPerPixel")!;
+                var miniBefore = miniZoom.GetValue(settings)!;
+                miniZoom.SetValue(settings, 0.5f);
+                foreach (var x in Seconds(3)) yield return x;
+                Shot($"{prefix}_minimap_0.5_{label}");
+                miniZoom.SetValue(settings, miniBefore);
+                foreach (var zoom in new[] { 0.5f, 0.2f })
+                {
+                    var dialog = OpenLargeMap(new Vector2(spawn.X, spawn.Z));
+                    var mapSettings = FieldOrNull(dialog, "_settings")!;
+                    mapSettings.GetType().GetProperty("LargeMapBlocksPerPixel")!.SetValue(mapSettings, zoom);
+                    foreach (var x in Seconds(2)) yield return x;
+                    dialog.GetType().GetMethod("ResetToWorld")!.Invoke(dialog, [new System.Numerics.Vector2(spawn.X, spawn.Z)]);
+                    frameLog = [];
+                    foreach (var x in Seconds(10)) yield return x;
+                    metrics[$"{prefix}_large_{zoom:0.0}_{label}_frames"] = Stats(frameLog);
+                    frameLog = null;
+                    var size = Window.Size;
+                    SettingsManager.ShowGuiInScreenshots = true;
+                    SettingsManager.ShowLogoInScreenshots = false;
+                    if (!Phone) ScreenCaptureManager.Capture(size.X > 0 ? size.X : 1280, size.Y > 0 ? size.Y : 720, $"{prefix}_large_{zoom:0.0}_{label}.png");
+                    yield return true;
+                    if (lookName as string == "Oblique" && zoom == 0.2f && label == "day")
+                    {
+                        // Picking on the oblique map: the pillar's top is drawn ~21 blocks north of its
+                        // foot; turning that map point back must find the pillar's column.
+                        var surface = FieldOrNull(dialog, "_surface")!;
+                        var toPlane = surface.GetType().GetMethod("ToPlane")!;
+                        var planeToWorld = surface.GetType().GetMethod("PlaneToWorld")!;
+                        var pillarTop = new System.Numerics.Vector3(sx + 7.5f, Top(sx + 7, sz + 7) + 0.5f, sz + 7.5f);
+                        var plane = (System.Numerics.Vector2)toPlane.Invoke(surface, [pillarTop])!;
+                        var picked = (System.Numerics.Vector2)planeToWorld.Invoke(surface, [plane])!;
+                        metrics["obliquePick"] = new { pillarTop = $"{pillarTop.X},{pillarTop.Y},{pillarTop.Z}", plane = $"{plane.X:0.0},{plane.Y:0.0}", picked = $"{picked.X:0.0},{picked.Y:0.0}" };
+                        Check((int)MathF.Floor(picked.X) == sx + 7 && (int)MathF.Floor(picked.Y) == sz + 7, $"oblique pick finds the pillar: {picked}");
+                    }
+                    CloseLargeMap();
+                    foreach (var x in Seconds(1)) yield return x;
+                }
+
+                // 2.9.1: a pinch from 1 to 0.25 blocks a pixel over 5 s (the detail fades in on the way,
+                // a repaint each quarter step), then how long the closest zoom takes to fill.
+                if (lookName as string == "Shaded" && label == "day")
+                {
+                    var dialog = OpenLargeMap(new Vector2(spawn.X, spawn.Z));
+                    var mapSettings = FieldOrNull(dialog, "_settings")!;
+                    var zoomProperty = mapSettings.GetType().GetProperty("LargeMapBlocksPerPixel")!;
+                    zoomProperty.SetValue(mapSettings, 1f);
+                    foreach (var x in Seconds(2)) yield return x;
+                    dialog.GetType().GetMethod("ResetToWorld")!.Invoke(dialog, [new System.Numerics.Vector2(spawn.X, spawn.Z)]);
+                    foreach (var x in Seconds(4)) yield return x;
+                    var surface = Field<MapSurfaceWidget>(dialog, "_surface");
+                    var modelField = typeof(MapSurfaceWidget).GetField("_terrainTextureModel", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                    int Dirty() => modelField.GetValue(surface) is { } m ? (int)m.GetType().GetProperty("DirtyCellCount", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(m)! : -1;
+                    frameLog = [];
+                    var began = Time.RealTime;
+                    while (Time.RealTime - began < 5.0)
+                    {
+                        var t = (float)((Time.RealTime - began) / 5.0);
+                        var zoomNow = 1f / (1f + (3f * t));
+                        zoomProperty.SetValue(mapSettings, zoomNow);
+                        yield return true;
+                    }
+
+                    zoomProperty.SetValue(mapSettings, 0.25f);
+                    metrics["zoomSweep_frames"] = Stats(frameLog);
+                    frameLog = [];
+                    var settledAt = Time.RealTime;
+                    while (Time.RealTime - settledAt < 20 && !(Dirty() == 0 && Time.RealTime - settledAt > 1.0)) yield return true;
+                    metrics["zoomSweep_fill"] = new { seconds = Math.Round(Time.RealTime - settledAt, 2), cellsLeft = Dirty(), frames = Stats(frameLog), zoom = surface.Transform.BlocksPerPixel };
+                    frameLog = null;
+                    CloseLargeMap();
+                    foreach (var x in Seconds(1)) yield return x;
+                }
+            }
+        }
+
+        metrics["spawn"] = $"{spawn.X:0},{spawn.Y:0},{spawn.Z:0}";
+
+        // Texture colours (2.9.1+): read every block's top texture, vanilla ones too, so run_isolated's caller can
+        // compare them with the bundled palette (a flipped or shifted read shows up as unrelated colours).
+        var colorsType = typeof(TravelMapComponent).Assembly.GetType("SurvivalcraftTravelMap.Map.BlockTextureColors");
+        if (colorsType is not null)
+        {
+            var texture = GameManager.Project.FindSubsystem<SubsystemBlocksTexture>(true).BlocksTexture;
+            var build = colorsType.GetMethod("Build")!;
+            object?[] arguments = build.GetParameters().Length == 3 ? [texture, (Func<int, bool>)(_ => false), 4] : [texture, (Func<int, bool>)(_ => false)];
+            var all = (System.Collections.IDictionary)build.Invoke(null, arguments)!;
+            var sample = new Dictionary<string, int[]>();
+            foreach (System.Collections.DictionaryEntry e in all)
+            {
+                var c = (Rgba32)e.Value!;
+                sample[e.Key.ToString()!] = [c.R, c.G, c.B];
+            }
+
+            metrics["textureColors"] = sample;
+            var source = FieldOrNull(Map, "_terrainMapSource");
+            var used = source?.GetType().GetProperty("TextureColors", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(source) as System.Collections.ICollection;
+            metrics["unlistedBlocksWithTextureColor"] = used?.Count ?? -1;
+            metrics["blocksTextureSize"] = $"{texture.Width}x{texture.Height}";
+        }
+    }
+
+    // ---- colorcheck: the map's colours against the game's own picture ---------------------
+
+    /// <summary>
+    /// Finds a few areas each covered mostly by one kind of ground (grass, forest, sand, water, snow), photographs each
+    /// straight down with the game's own renderer (a fixed camera, no GUI) and then on the large map, flat and shaded.
+    /// For every block whose top is not hidden by a taller neighbour it reports where its top lands in each picture;
+    /// colorcheck.py samples the pictures there and compares the colours block by block.
+    /// </summary>
+    static IEnumerable<bool> ColorCheck()
+    {
+        foreach (var x in EnterWorld(Summer)) yield return x;
+        NoteDataRoot();
+        var settings = Field<TravelMapSettings>(Map, "_settings");
+        settings.ShowCreatureMarkers = false;
+        settings.UseDayNightTint = true;
+        var lookProperty = settings.GetType().GetProperty("MapLook");
+        var info = GameManager.Project.FindSubsystem<SubsystemGameInfo>(true);
+        info.WorldSettings.AreWeatherEffectsEnabled = false;
+        info.WorldSettings.TimeOfDayMode = TimeOfDayMode.Day;
+        SettingsManager.VisibilityRange = 128;
+        data.ComponentPlayer.ComponentLocomotion.IsCreativeFlyEnabled = true;
+        var spawn = data.ComponentPlayer.ComponentBody.Position;
+        var terrain = GameManager.Project.FindSubsystem<SubsystemTerrain>(true);
+        int Top(int x, int z) => terrain.Terrain.GetTopHeight(x, z);
+        int Content(int x, int z) => terrain.Terrain.GetCellContents(x, Top(x, z), z);
+
+        const int step = 64, reach = 3;
+        frameLog = [];
+        for (var dz = -reach; dz <= reach; dz++)
+        {
+            for (var dx = -reach; dx <= reach; dx++)
+            {
+                phase = $"explore {dx},{dz}";
+                Teleport(new Vector3(spawn.X + (dx * step), 140f, spawn.Z + (dz * step)));
+                foreach (var x in Seconds(3)) yield return x;
+            }
+        }
+
+        metrics["framesWhileExploring"] = Stats(frameLog);
+        frameLog = null;
+
+        // Pick, per kind, the 24 x 24 window (on an 8-block grid) with the most blocks of that kind on top, among
+        // blocks the map has recorded.
+        var kinds = new (string Name, int[] Ids)[]
+        {
+            ("grass", [8, 19]), ("forest", [12, 13, 14, 225, 256]), ("sand", [7]), ("water", [18]), ("snow", [61, 62]),
+        };
+        const int half = 12, span = 2 * half;
+        var sx = (int)MathF.Floor(spawn.X);
+        var sz = (int)MathF.Floor(spawn.Z);
+        var extent = (reach * step) - 16;
+        bool Recorded(int x, int z)
+        {
+            var c = TileCoordinate.FromWorld(x, z);
+            return Store.GetOrLoad(c.TileX, c.TileZ).TryGetTerrainPixel(c.LocalX, c.LocalZ, out var p) && p.Color.A > 0;
+        }
+
+        var sites = new List<(string Name, int X, int Z, double Share)>();
+        foreach (var (name, ids) in kinds)
+        {
+            (int X, int Z, double Share) best = (0, 0, 0);
+            for (var cz = sz - extent; cz <= sz + extent; cz += 8)
+            {
+                for (var cx = sx - extent; cx <= sx + extent; cx += 8)
+                {
+                    int hits = 0, seen = 0;
+                    for (var z = cz - half; z < cz + half; z += 2)
+                    for (var x = cx - half; x < cx + half; x += 2)
+                    {
+                        seen++;
+                        if (Array.IndexOf(ids, Content(x, z)) >= 0 && Recorded(x, z)) hits++;
+                    }
+
+                    var share = hits / (double)seen;
+                    if (share > best.Share) best = (cx, cz, share);
+                }
+            }
+
+            notes.Add($"site {name}: {best.X},{best.Z} share {best.Share:0.00}");
+            if (best.Share >= 0.4) sites.Add((name, best.X, best.Z, best.Share));
+        }
+
+        // And the most uneven ground: steps, cliffs and their shadows.
+        {
+            (int X, int Z, double Share) best = (0, 0, 0);
+            for (var cz = sz - extent; cz <= sz + extent; cz += 8)
+            {
+                for (var cx = sx - extent; cx <= sx + extent; cx += 8)
+                {
+                    int lo = int.MaxValue, hi = int.MinValue, known = 0, seen = 0;
+                    for (var z = cz - half; z < cz + half; z += 2)
+                    for (var x = cx - half; x < cx + half; x += 2)
+                    {
+                        seen++;
+                        if (!Recorded(x, z) || Content(x, z) == 18) continue;
+                        known++;
+                        lo = Math.Min(lo, Top(x, z)); hi = Math.Max(hi, Top(x, z));
+                    }
+
+                    if (known < seen * 0.8) continue;
+                    var spread = hi - lo;
+                    if (spread > best.Share) best = (cx, cz, spread);
+                }
+            }
+
+            notes.Add($"site hill: {best.X},{best.Z} spread {best.Share}");
+            if (best.Share >= 6) sites.Add(("hill", best.X, best.Z, best.Share));
+        }
+
+        var gameWidget = data.ComponentPlayer.GameWidget;
+        var previousCamera = gameWidget.ActiveCamera;
+        var size = Window.Size;
+        var width = size.X > 0 ? size.X : 1280;
+        var height = size.Y > 0 ? size.Y : 720;
+        var looks = lookProperty is null ? new object?[] { null } : new object?[] { "Flat", "Shaded", "Shaded@0.5", "ShadedB" };
+
+        // Texture grain (step 3's option B) is a static of the map's; looked up by name so the lab
+        // still runs against builds without it.
+        // From 2.9.1's grain setting on, the component sets the strength from the setting every frame,
+        // so the setting is what to change; the bare strength is for the build before the setting.
+        var grainSetting = settings.GetType().GetProperty("UseTextureGrain");
+        var grainStrength = typeof(TravelMapComponent).Assembly.GetType("SurvivalcraftTravelMap.Map.MapTopPatterns")?.GetProperty("Strength");
+        var hasGrain = grainSetting is not null || grainStrength is not null;
+        void SetGrain(bool on)
+        {
+            if (grainSetting is not null) grainSetting.SetValue(settings, on);
+            else grainStrength?.SetValue(null, on ? 1f : 0f);
+        }
+
+        notes.Add("texture grain " + (!hasGrain ? "not in this build" : grainSetting is not null ? "available (setting)" : "available"));
+        var results = new List<object>();
+        var textures = new List<object>();
+        var perSite = new List<(string Name, int X, int Z, double Share, int Ground, List<Dictionary<string, object>> Blocks, Dictionary<string, string> MapShots)>();
+
+        // First the map's pictures, before the game's camera is touched: the large map over each site, zoomed in as
+        // far as it goes (4 pixels a block), flat and shaded.
+        foreach (var site in sites)
+        {
+            phase = "colorcheck map " + site.Name;
+            var ground = Top(site.X, site.Z);
+            Teleport(new Vector3(site.X + 0.5f, ground + 70f, site.Z + 0.5f));
+            foreach (var x in Seconds(6)) yield return x;
+            var blocks = new List<Dictionary<string, object>>();
+            for (var z = site.Z - half; z < site.Z + half; z++)
+            {
+                for (var x = site.X - half; x < site.X + half; x++)
+                {
+                    var top = Top(x, z);
+                    var hidden = false;
+                    for (var nz = -1; nz <= 1 && !hidden; nz++)
+                    for (var nx = -1; nx <= 1 && !hidden; nx++)
+                        hidden = Top(x + nx, z + nz) > top;
+                    var c = TileCoordinate.FromWorld(x, z);
+                    var mapped = Store.GetOrLoad(c.TileX, c.TileZ).TryGetTerrainPixel(c.LocalX, c.LocalZ, out var pixel) && pixel.Color.A > 0;
+                    blocks.Add(new Dictionary<string, object>
+                    {
+                        ["x"] = x, ["z"] = z, ["top"] = top, ["content"] = Content(x, z), ["hidden"] = hidden, ["mapped"] = mapped,
+                        ["mapColor"] = mapped ? new[] { (int)pixel.Color.R, pixel.Color.G, pixel.Color.B } : Array.Empty<int>(),
+                    });
+                }
+            }
+
+            var mapShots = new Dictionary<string, string>();
+            foreach (var lookName in looks)
+            {
+                var spec = (lookName as string ?? "default").Split('@');
+                var key = spec.Length > 1 ? spec[0] + "_half" : spec[0];
+                var zoom = spec.Length > 1 ? float.Parse(spec[1], System.Globalization.CultureInfo.InvariantCulture) : 0.25f;
+                var optionB = spec[0].EndsWith("B");
+                if (optionB && !hasGrain) continue;
+                if (hasGrain) SetGrain(optionB);
+                if (lookName is not null) lookProperty!.SetValue(settings, Enum.Parse(lookProperty.PropertyType, optionB ? spec[0][..^1] : spec[0]));
+                var dialog = OpenLargeMap(new Vector2(site.X, site.Z));
+                var mapSettings = FieldOrNull(dialog, "_settings")!;
+                mapSettings.GetType().GetProperty("LargeMapBlocksPerPixel")!.SetValue(mapSettings, zoom);
+                foreach (var x in Seconds(2)) yield return x;
+                dialog.GetType().GetMethod("ResetToWorld")!.Invoke(dialog, [new System.Numerics.Vector2(site.X, site.Z)]);
+
+                // How long the map takes to fill in at this zoom, and what the frames cost meanwhile.
+                var surface = Field<MapSurfaceWidget>(dialog, "_surface");
+                var opened = Time.RealTime;
+                frameLog = [];
+                object? model = null;
+                int Dirty() => model is null ? -1 : (int)model.GetType().GetProperty("DirtyCellCount", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(model)!;
+                var modelField = typeof(MapSurfaceWidget).GetField("_terrainTextureModel", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                while (Time.RealTime - opened < 15 && !((model = modelField.GetValue(surface)) is not null && Dirty() == 0 && Time.RealTime - opened > 1.0)) yield return true;
+                if (Time.RealTime - opened >= 15)
+                {
+                    string F(object? owner, string name) => owner?.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(owner) switch
+                    {
+                        null => "null",
+                        Task t => $"task {t.Status} {t.Exception?.InnerException?.GetType().Name} {t.Exception?.InnerException?.Message}",
+                        var v => v.ToString() ?? "?",
+                    };
+                    notes.Add($"map {site.Name} {key} not filled after 15 s ({Dirty()} cells left): surface size {surface.ActualSize} visible {surface.IsVisible} parent {surface.ParentWidget?.IsVisible} "
+                        + $"broken {F(surface, "_terrainTexturePathBroken")} fill {F(model, "_fillTask")} rebuild {F(model, "_rebuildInFlight")} bgBroken {F(model, "_backgroundFillBroken")} "
+                        + $"size {F(model, "_textureSize")} shift {F(model, "_texelShift")} presented {F(model, "_presentedTextureSize")} pending {F(model, "_pendingTextureSize")}/{F(model, "_pendingTexelShift")} "
+                        + $"origin {F(model, "_originX")},{F(model, "_originZ")} look {F(model, "_paintedLook")} oblique {F(model, "_oblique")} transform {surface.Transform}");
+                }
+                var filled = Time.RealTime - opened;
+                var frames = Stats(frameLog);
+                frameLog = null;
+                foreach (var x in Seconds(2)) yield return x;
+                if (model is not null)
+                {
+                    int Prop(string name) => model.GetType().GetProperty(name)?.GetValue(model) is int v ? v : -1;
+                    textures.Add(new { site = site.Name, look = key, zoom, textureSize = Prop("TextureSize"), texelsPerBlock = Prop("TexelsPerBlock"), texelBlocks = Prop("TexelBlocks"), fillSeconds = Math.Round(filled, 2), frames });
+                }
+
+                var transform = surface.Transform;
+                foreach (var b in blocks)
+                {
+                    // The oblique view draws a top up the picture by its height.
+                    var planeZ = spec[0].StartsWith("Oblique")
+                        ? SurvivalcraftTravelMap.Map.ObliqueProjection.PlaneZ((int)b["z"] + 0.5f, (int)b["top"] + 1)
+                        : (int)b["z"] + 0.5f;
+                    var local = transform.WorldToScreen(new System.Numerics.Vector2((int)b["x"] + 0.5f, planeZ));
+                    var at = surface.WidgetToScreen(new Vector2(local.X, local.Y));
+                    b["map_" + key] = new[] { Finite(at.X), Finite(at.Y) };
+                }
+
+                SettingsManager.ShowGuiInScreenshots = true;
+                SettingsManager.ShowLogoInScreenshots = false;
+                var shot = $"color_{site.Name}_map_{key.ToLowerInvariant()}.png";
+                ScreenCaptureManager.Capture(width, height, shot);
+                mapShots[key] = shot;
+                yield return true;
+                CloseLargeMap();
+                foreach (var x in Seconds(1)) yield return x;
+            }
+
+            perSite.Add((site.Name, site.X, site.Z, site.Share, ground, blocks, mapShots));
+        }
+
+        // Then the game's pictures: straight down from 40 blocks above each site, the camera's up pointing to -Z, no GUI.
+        foreach (var site in perSite)
+        {
+            phase = "colorcheck game " + site.Name;
+            var cameraHeight = site.Ground + 40f;
+            Teleport(new Vector3(site.X + 0.5f, cameraHeight + 30f, site.Z + 0.5f));
+            foreach (var x in Seconds(6)) yield return x;
+            var camera = gameWidget.FindCamera<FixedCamera>();
+            gameWidget.ActiveCamera = camera;
+            camera.SetupPerspectiveCamera(new Vector3(site.X + 0.5f, cameraHeight, site.Z + 0.5f), new Vector3(0f, -1f, 0f), new Vector3(0f, 0f, -1f));
+            foreach (var x in Seconds(3)) yield return x;
+            foreach (var b in site.Blocks)
+            {
+                var x = (int)b["x"];
+                var z = (int)b["z"];
+                var top = (int)b["top"];
+                var screen = camera.WorldToScreen(new Vector3(x + 0.5f, top + 1f, z + 0.5f), Matrix.Identity);
+                var corner = camera.WorldToScreen(new Vector3(x + 1f, top + 1f, z + 1f), Matrix.Identity);
+                b["game"] = new[] { Finite(screen.X), Finite(screen.Y), Finite(MathF.Abs(corner.X - screen.X) * 2f) };
+            }
+
+            SettingsManager.ShowGuiInScreenshots = false;
+            SettingsManager.ShowLogoInScreenshots = false;
+            var gameShot = $"color_{site.Name}_game.png";
+            ScreenCaptureManager.Capture(width, height, gameShot);
+            yield return true;
+            gameWidget.ActiveCamera = previousCamera;
+            foreach (var x in Seconds(1)) yield return x;
+            results.Add(new { site.Name, site.X, site.Z, site.Share, ground = site.Ground, gameShot, mapShots = site.MapShots, blocks = site.Blocks });
+        }
+
+        if (lookProperty is not null) lookProperty.SetValue(settings, Enum.Parse(lookProperty.PropertyType, "Shaded"));
+        metrics["colorcheck"] = new { width, height, sites = results };
+        metrics["mapTextures"] = textures;
+        Check(results.Count >= 3, $"colorcheck found {results.Count} sites");
+    }
+
+    /// <summary>A screen coordinate for the result file: JSON has no infinity, so a point that does not project is -1.</summary>
+    static float Finite(float value) => float.IsFinite(value) ? MathF.Round(value, 1) : -1f;
 
     // ---- shared ----------------------------------------------------------------------------
 
@@ -195,7 +1432,7 @@ public class Lab : ModLoader
         if (ScreensManager.FindScreen<Screen>("GameLoading") is { } loading
             && loading.GetType().GetField("m_worldInfo", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic) is { } worldField)
             worldField.SetValue(loading, world);
-        GameManager.LoadProject(world, Games);
+        LoadProject(world);
         var players = GameManager.Project.FindSubsystem<SubsystemPlayers>(true);
         if (existing && players.PlayersData.Count > 0)
         {
@@ -230,6 +1467,36 @@ public class Lab : ModLoader
         foreach (var x in Seconds(3)) yield return x;
     }
 
+    /// <summary>
+    /// GameManager.LoadProject(world, games), whatever extra parameters this build's overload has (the
+    /// phone's 1.9.3.2 multiplayer build differs from the PC's 1.9.3.1); extra parameters get their
+    /// defaults.
+    /// </summary>
+    static void LoadProject(WorldInfo world)
+    {
+        var overloads = typeof(GameManager).GetMethods(BindingFlags.Public | BindingFlags.Static)
+            .Where(m => m.Name == "LoadProject")
+            .OrderBy(m => m.GetParameters().Length)
+            .ToArray();
+        notes.Add("LoadProject overloads: " + string.Join(" | ", overloads.Select(m => string.Join(", ", m.GetParameters().Select(p => p.ParameterType.Name + " " + p.Name)))));
+        foreach (var method in overloads)
+        {
+            var parameters = method.GetParameters();
+            if (parameters.Length < 2 || parameters[0].ParameterType != typeof(WorldInfo) || !parameters[1].ParameterType.IsInstanceOfType(Games))
+            {
+                continue;
+            }
+
+            var arguments = parameters.Select((p, i) => i == 0 ? world : i == 1 ? Games
+                : p.HasDefaultValue ? p.DefaultValue
+                : p.ParameterType.IsValueType ? Activator.CreateInstance(p.ParameterType) : null).ToArray();
+            method.Invoke(null, arguments);
+            return;
+        }
+
+        throw new MissingMethodException("no usable GameManager.LoadProject: " + notes[^1]);
+    }
+
     static TravelMapComponent Map => data.ComponentPlayer.Entity.FindComponent<TravelMapComponent>(true);
 
     static T Field<T>(object owner, string name) =>
@@ -240,6 +1507,7 @@ public class Lab : ModLoader
 
     static void Shot(string name)
     {
+        if (Phone) return;
         SettingsManager.ShowGuiInScreenshots = true;
         ScreenCaptureManager.Capture(1280, 720, name + ".png");
     }
@@ -411,10 +1679,17 @@ public class Lab : ModLoader
     {
         for (var z = center.Y - radius; z <= center.Y + radius; z += 16)
         for (var x = center.X - radius; x <= center.X + radius; x += 16)
+        {
+            // The game loads only chunks whose centre lies within 64 blocks (VisibilityRange 64): the square's corners
+            // reach past that from some spawn points, and their chunks never load (2026-12-09).
+            var centreX = ((x >> 4) * 16) + 8 - center.X;
+            var centreZ = ((z >> 4) * 16) + 8 - center.Y;
+            if ((centreX * centreX) + (centreZ * centreZ) > 62 * 62) continue;
             // Freezing and snowing happen when the chunk initialises, long before it is fully lit; on 1.9.5.1 some chunks
             // under a player hovering high up stayed short of Valid for minutes, so wait only until the surface is readable
             // (the threshold the map itself records at).
             if (terrain.Terrain.GetChunkAtCell(x, z) is not { } chunk || chunk.State < TerrainChunkState.InvalidPropagatedLight) return false;
+        }
         return true;
     }
 
@@ -451,6 +1726,140 @@ public class Lab : ModLoader
         return total == 0 ? 0 : agree / (double)total;
     }
 
+    // ---- snow on load ----------------------------------------------------------------------
+    //   "snowload": the plugin edition snows a chunk as it loads (weather effects on) or while it snows, so a chunk that
+    //               stays loaded when winter comes stays bare until snow falls. Record in summer, turn winter in place
+    //               with no snowfall: the map must show the loaded ground bare, there and after a short teleport that
+    //               keeps it loaded; away until it unloads, the map must predict the snow, and on return the reloaded
+    //               ground must match.
+
+    static IEnumerable<bool> SnowLoad()
+    {
+        foreach (var x in EnterWorld(Summer)) yield return x;
+        var info = GameManager.Project.FindSubsystem<SubsystemGameInfo>(true);
+        var terrain = GameManager.Project.FindSubsystem<SubsystemTerrain>(true);
+        var weather = GameManager.Project.FindSubsystem<SubsystemWeather>(true);
+        void Dry()
+        {
+            weather.m_precipitationStartTime = double.PositiveInfinity;
+            weather.m_precipitationEndTime = double.PositiveInfinity;
+            weather.PrecipitationIntensity = 0f;
+        }
+
+        Dry();
+        var spawn = data.ComponentPlayer.ComponentBody.Position;
+        var home = new Point2((int)MathF.Floor(spawn.X), (int)MathF.Floor(spawn.Z));
+        notes.Add($"spawn {home.X},{home.Y}");
+        foreach (var x in Until(() => RecordedCount(home, 40) > 0.9 * 81 * 81, 120, "summer recording around spawn")) { Dry(); yield return x; }
+        foreach (var x in Seconds(3, Dry)) yield return x;
+
+        // Winter in place: the chunks stay loaded and no snow falls.
+        info.WorldSettings.TimeOfYear = Winter;
+        foreach (var x in Until(() => MapSeason.Current.Temperature == -24, 10, "winter season on the map")) { Dry(); yield return x; }
+        foreach (var x in Seconds(8, Dry)) yield return x;
+        var here = RegionPixels(home, 40);
+        metrics["inPlace_landPixels"] = here.Count(p => p.Kind == (int)MapSeasonKind.Land);
+        metrics["inPlace_shownFrozen"] = here.Count(p => IsFrozenOnMap(p, MapSeason.Current));
+        Agreement(here, MapSeason.Current, out var hereDetail, out var hereLand);
+        metrics["inPlace_agreement"] = hereDetail;
+        SoftCheck(hereLand >= 0.99, $"winter in place, no snowfall: the map shows the loaded ground as it is ({hereDetail})");
+        Shot("winter_in_place_minimap");
+        yield return true;
+        OpenLargeMap(new Vector2(home.X, home.Y));
+        foreach (var x in Seconds(3, Dry)) yield return x;
+        Shot("winter_in_place_largemap");
+        yield return true;
+        CloseLargeMap();
+
+        // A short teleport: the ground there was loaded all along.
+        var near = new Point2(home.X + 24, home.Y + 8);
+        Teleport(new Vector3(near.X + 0.5f, 150, near.Y + 0.5f));
+        foreach (var x in Seconds(5, Dry)) yield return x;
+        Agreement(RegionPixels(near, 24), MapSeason.Current, out var nearDetail, out var nearLand);
+        metrics["near_agreement"] = nearDetail;
+        SoftCheck(nearLand >= 0.99, $"short teleport within view: the map shows the ground there as it is ({nearDetail})");
+
+        // Away until the region unloads: it will snow as it loads again.
+        Teleport(new Vector3(home.X + 3000, 150, home.Y));
+        foreach (var x in Until(() => terrain.Terrain.GetChunkAtCell(home.X, home.Y) == null, 120, "region unloaded")) { Dry(); yield return x; }
+        foreach (var x in Seconds(4, Dry)) yield return x;
+        var predicted = RegionPixels(home, 40);
+        var land = predicted.Count(p => p.Kind == (int)MapSeasonKind.Land);
+        var landShownFrozen = predicted.Count(p => p.Kind == (int)MapSeasonKind.Land && IsFrozenOnMap(p, MapSeason.Current));
+        metrics["away_land"] = land;
+        metrics["away_landShownFrozen"] = landShownFrozen;
+#if TM_NET
+        // This edition snows nothing as a chunk loads: the bare ground stays bare on return.
+        SoftCheck(landShownFrozen == 0, $"from afar the map shows no snow the game will not lay ({landShownFrozen}/{land})");
+#else
+        SoftCheck(landShownFrozen > land / 2, $"from afar the map shows snow on the land that will load snowed ({landShownFrozen}/{land})");
+#endif
+        OpenLargeMap(new Vector2(home.X, home.Y));
+        foreach (var x in Seconds(3, Dry)) yield return x;
+        Shot("away_largemap");
+        yield return true;
+        CloseLargeMap();
+
+        Teleport(new Vector3(home.X + 0.5f, 150, home.Y + 0.5f));
+        var started = Time.RealTime;
+        while (!ColumnsReady(terrain, home, 40))
+        {
+            if (Time.RealTime - started > 180) throw new TimeoutException("region reloaded");
+            Dry();
+            yield return true;
+        }
+
+        foreach (var x in Seconds(4, Dry)) yield return x;
+        Agreement(predicted, MapSeason.Current, out var backDetail, out var backLand);
+        metrics["back_predicted_agreement"] = backDetail;
+        SoftCheck(backLand >= 0.99, $"back after the reload: the snow predicted from afar is there ({backDetail})");
+        Agreement(RegionPixels(home, 40), MapSeason.Current, out var nowDetail, out var nowLand);
+        metrics["back_now_agreement"] = nowDetail;
+        SoftCheck(nowLand >= 0.99, $"back after the reload: the map shows the ground as it is ({nowDetail})");
+        Shot("back_minimap");
+        yield return true;
+    }
+
+    // ---- travel ----------------------------------------------------------------------------
+    //   "travel": in winter, fly 30 s east at 12 blocks a second over new land, then 30 s back over what was just
+    //             explored, minimap on screen: frame times, chunk records and map versions per leg (for comparing
+    //             packages; the loaded-chunk marks of 2026-12-09 cost no sampling, only redraws).
+
+    static IEnumerable<bool> Travel()
+    {
+        foreach (var x in EnterWorld(Winter)) yield return x;
+        var body = data.ComponentPlayer.ComponentBody;
+        var spawn = body.Position;
+        var home = new Point2((int)MathF.Floor(spawn.X), (int)MathF.Floor(spawn.Z));
+        foreach (var x in Until(() => RecordedCount(home, 40) > 0.9 * 81 * 81, 120, "recording around spawn")) yield return x;
+        foreach (var x in Seconds(5)) yield return x;
+        var storeVersion = typeof(ExplorationTileStore).GetProperty("MutationVersion", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)!;
+        long Versions() => (long)storeVersion.GetValue(Store)!;
+        var from = (float)home.X;
+        foreach (var (direction, leg) in new[] { (1f, "out"), (-1f, "back") })
+        {
+            lock (RecordCountPatch.Counts) RecordCountPatch.Counts.Clear();
+            var versions = Versions();
+            frameLog = [];
+            var started = Time.RealTime;
+            while (Time.RealTime - started < 30)
+            {
+                body.Position = new Vector3(from + (direction * 12f * (float)(Time.RealTime - started)), 110f, home.Y + 0.5f);
+                body.Velocity = Vector3.Zero;
+                yield return true;
+            }
+
+            from = body.Position.X;
+            metrics[$"{leg}_frames"] = Stats(frameLog);
+            frameLog = null;
+            metrics[$"{leg}_mapVersions"] = Versions() - versions;
+            lock (RecordCountPatch.Counts) metrics[$"{leg}_records"] = new Dictionary<string, int>(RecordCountPatch.Counts);
+            Shot($"travel_{leg}");
+            yield return true;
+            foreach (var x in Seconds(3)) yield return x;
+        }
+    }
+
     // ---- shading ---------------------------------------------------------------------------
     //   "shading":     flat world, a 5x5 platform 3 high and a 5x5 pit 3 deep; on the north-up large map the platform's
     //                  screen top-left neighbours must be brighter than its bottom-right ones and the pit's top-left inner
@@ -464,7 +1873,7 @@ public class Lab : ModLoader
     static Point2 platform, pit;
     static readonly List<object> pixelChecks = [];
 
-    static string SiteFile => Path.Combine(AppContext.BaseDirectory, "lab-site.json");
+    static string SiteFile => Path.Combine(LabDirectory, "lab-site.json");
 
     // The eight cells compared: the platform's outside neighbours (distance 3 from its centre) and the pit's inner edge
     // cells (distance 2), each on the four sides. Which one is screen-left etc. is decided through the map transform.
@@ -736,6 +2145,22 @@ public class Lab : ModLoader
             foreach (var x in Seconds(8)) yield return x;
             foreach (var (file, hash) in oldFiles)
                 Check(File.Exists(Path.Combine(legacyTiles, file)) && Hash(Path.Combine(legacyTiles, file)) == hash, $"old-key file {file} is still there, unchanged");
+
+            // 2.9.1 on 2.9.0 data: no relief until the player comes near, then recorded again as .v6, the .v5 files
+            // left exactly as they were (a downgrade still finds them).
+            if (oldFiles.Keys.Any(f => f.EndsWith(".v5.sctm", StringComparison.Ordinal)))
+            {
+                Check(!ReliefKnown(platform), "2.9.0 data has no relief before the player comes near");
+                Teleport(new Vector3(platform.X + 0.5f, 90, platform.Y + 0.5f));
+                foreach (var x in Until(() => ReliefKnown(platform) && ReliefKnown(pit), 90, "old site recorded again with relief")) yield return x;
+                foreach (var x in Seconds(8)) yield return x;
+                var c = TileCoordinate.FromWorld(platform.X, platform.Y);
+                Check(File.Exists(Path.Combine(newTiles, $"{c.TileX}_{c.TileZ}.v6.sctm")), $"tile {c.TileX}_{c.TileZ} is written as .v6");
+                foreach (var (file, hash) in oldFiles)
+                    Check(File.Exists(Path.Combine(newTiles, file)) && Hash(Path.Combine(newTiles, file)) == hash, $"2.9.0 file {file} is still there, unchanged");
+                metrics["v6Files"] = Directory.GetFiles(newTiles, "*.v6.sctm").Select(Path.GetFileName).ToArray();
+            }
+
             yield break;
         }
 
@@ -781,6 +2206,13 @@ public class Lab : ModLoader
             var c = TileCoordinate.FromWorld(s.X, s.Y);
             Check(v5.Contains($"{c.TileX}_{c.TileZ}.v5.sctm"), $"re-recorded tile {c.TileX}_{c.TileZ} is written as .v5");
         }
+    }
+
+    // 2.9.1-only API.
+    static bool ReliefKnown(Point2 site)
+    {
+        var c = TileCoordinate.FromWorld(site.X, site.Y);
+        return Store.GetOrLoad(c.TileX, c.TileZ).TryGetTerrainPixel(c.LocalX, c.LocalZ, out var pixel) && pixel.Relief.IsKnown;
     }
 
     static string Hash(string path) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path)));
@@ -1137,6 +2569,19 @@ public static class KeepCursorFree { public static void Prefix() => Engine.Input
 public static class KeepCursorFreeAfter { public static void Prefix() => Engine.Input.Mouse.IsMouseVisible = true; }
 #endif
 
+/// <summary>Counts the recorder's answers (sleep mode: chunks recorded again, changed or as they were).</summary>
+[HarmonyPatch(typeof(SurvivalcraftTravelMap.Map.ExplorationRecorder), "RecordChunk")]
+static class RecordCountPatch
+{
+    public static readonly Dictionary<string, int> Counts = new();
+
+    static void Postfix(object __result)
+    {
+        var key = __result?.ToString() ?? "null";
+        lock (Counts) Counts[key] = Counts.GetValueOrDefault(key) + 1;
+    }
+}
+
 // data:/ is %LOCALAPPDATA%/Survivalcraft, shared with the user's own games: the travel map keeps its settings and every
 // world's map there. Point it at a folder inside the isolated runtime instead (run_isolated.py clears it per run, except
 // for upgrade-new, which reopens what upgrade-old left). Both editions (the multiplayer one through labdeps/).
@@ -1145,7 +2590,7 @@ public static class IsolatedDataDirectory
 {
     public static bool Prefix(ref string __result)
     {
-        __result = Path.Combine(AppContext.BaseDirectory, "isolated-data");
+        __result = Path.Combine(OperatingSystem.IsAndroid() ? "/sdcard/Survivalcraft2.4_API1.9/sctm-lab" : AppContext.BaseDirectory, "isolated-data");
         Directory.CreateDirectory(__result);
         return false;
     }
