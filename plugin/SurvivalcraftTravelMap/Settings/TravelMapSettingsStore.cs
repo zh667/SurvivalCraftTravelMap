@@ -537,7 +537,7 @@ public sealed class TravelMapSettingsStore
 
         public bool ShowCreaturesOnLargeMap { get; set; } = true;
 
-        public bool ShowCreatureHeightArrows { get; set; } = true;
+        public bool ShowCreatureHeightArrows { get; set; }
 
         public int PlayerArrowColor { get; set; }
 
@@ -555,7 +555,7 @@ public sealed class TravelMapSettingsStore
 
         public int WaypointLabelMode { get; set; }
 
-        public bool ShowSpawnMarker { get; set; } = true;
+        public bool ShowSpawnMarker { get; set; }
 
         public bool AutoCaveView { get; set; }
 
@@ -731,7 +731,7 @@ public sealed class TravelMapSettingsStore
             Enum.TryParse<global::SurvivalcraftTravelMap.Map.MapLook>(value, ignoreCase: false, out var parsed)
             && Enum.IsDefined(parsed)
                 ? parsed
-                : global::SurvivalcraftTravelMap.Map.MapLook.Shaded;
+                : global::SurvivalcraftTravelMap.Map.MapLook.Flat;
 
         private static global::SurvivalcraftTravelMap.Settings.LargeMapDetail ParseLargeMapDetail(
             string? value) =>

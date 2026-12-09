@@ -17,7 +17,8 @@ public sealed class SettingsBatchTests
         Assert.Equal(1f, settings.MiniMapOpacity);
         Assert.Equal(64, settings.CreatureMarkerRange);
         Assert.True(settings.ShowHostileCreatures && settings.ShowNeutralCreatures && settings.ShowPassiveCreatures);
-        Assert.True(settings.ShowCreaturesOnMiniMap && settings.ShowCreaturesOnLargeMap && settings.ShowCreatureHeightArrows);
+        Assert.True(settings.ShowCreaturesOnMiniMap && settings.ShowCreaturesOnLargeMap);
+        Assert.False(settings.ShowCreatureHeightArrows);
         Assert.Equal(0, settings.PlayerArrowColor);
         Assert.Equal(1f, settings.PlayerArrowScale);
         Assert.False(settings.ShowChunkGrid);
@@ -26,10 +27,13 @@ public sealed class SettingsBatchTests
         Assert.False(settings.ShowWaypointBeams);
         Assert.Equal(0, settings.WaypointWorldDistance);
         Assert.Equal(0, settings.WaypointLabelMode);
-        Assert.True(settings.ShowSpawnMarker);
+        Assert.False(settings.ShowSpawnMarker);
         Assert.False(settings.AutoCaveView);
         Assert.Equal(2f, settings.MiniMapEnlargeScale);
         Assert.False(settings.MiniMapEnlargeToggle);
+        // 3.0.0 (the user's choice, 2026-12-09): light and shade, the spawn marker and the height
+        // arrows start off.
+        Assert.Equal(MapLook.Flat, settings.MapLook);
     }
 
     [Fact]
@@ -52,6 +56,9 @@ public sealed class SettingsBatchTests
         settings.AutoCaveView = true;
         settings.MiniMapEnlargeScale = 2.5f;
         settings.MiniMapEnlargeToggle = true;
+        settings.MapLook = MapLook.Shaded;
+        settings.ShowSpawnMarker = true;
+        settings.ShowCreatureHeightArrows = true;
         await store.SaveAsync(settings, TestContext.Current.CancellationToken);
 
         var reloaded = (await new TravelMapSettingsStore(directory.Path)
@@ -70,12 +77,18 @@ public sealed class SettingsBatchTests
         Assert.True(reloaded.AutoCaveView);
         Assert.Equal(2.5f, reloaded.MiniMapEnlargeScale);
         Assert.True(reloaded.MiniMapEnlargeToggle);
+        Assert.Equal(MapLook.Shaded, reloaded.MapLook);
+        Assert.True(reloaded.ShowSpawnMarker);
+        Assert.True(reloaded.ShowCreatureHeightArrows);
 
         reloaded.ResetPresentationToDefaults();
         Assert.Equal(1f, reloaded.MiniMapOpacity);
         Assert.Equal(64, reloaded.CreatureMarkerRange);
         Assert.False(reloaded.AutoCaveView);
         Assert.False(reloaded.ShowChunkGrid);
+        Assert.Equal(MapLook.Flat, reloaded.MapLook);
+        Assert.False(reloaded.ShowSpawnMarker);
+        Assert.False(reloaded.ShowCreatureHeightArrows);
     }
 
     [Fact]
@@ -90,6 +103,9 @@ public sealed class SettingsBatchTests
         Assert.Equal(64, settings.CreatureMarkerRange);
         Assert.True(settings.ShowWaypointsInWorld);
         Assert.False(settings.AutoCaveView);
+        Assert.Equal(MapLook.Flat, settings.MapLook);
+        Assert.False(settings.ShowSpawnMarker);
+        Assert.False(settings.ShowCreatureHeightArrows);
     }
 
     [Fact]

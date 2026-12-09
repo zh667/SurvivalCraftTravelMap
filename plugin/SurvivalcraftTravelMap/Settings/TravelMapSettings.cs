@@ -71,7 +71,7 @@ public sealed class TravelMapSettings
     public HeightShadingStyle HeightShadingStyle { get; set; } = HeightShadingStyle.Standard;
 
     /// <summary>Flat, light and shade (shadows, sky, water depth, night glow) or oblique 3D.</summary>
-    public global::SurvivalcraftTravelMap.Map.MapLook MapLook { get; set; } = global::SurvivalcraftTravelMap.Map.MapLook.Shaded;
+    public global::SurvivalcraftTravelMap.Map.MapLook MapLook { get; set; } = global::SurvivalcraftTravelMap.Map.MapLook.Flat;
 
     /// <summary>Close up, draw each block's top with its texture's light and dark grain (off: one colour per top).</summary>
     public bool UseTextureGrain { get; set; }
@@ -138,7 +138,7 @@ public sealed class TravelMapSettings
     public bool ShowCreaturesOnLargeMap { get; set; } = true;
 
     /// <summary>A small arrow beside a creature well above or below the player.</summary>
-    public bool ShowCreatureHeightArrows { get; set; } = true;
+    public bool ShowCreatureHeightArrows { get; set; }
 
     /// <summary>The player's arrow colour, an index into TravelMapMarkerColors (0: the arrow's own).</summary>
     public int PlayerArrowColor { get; set; }
@@ -165,7 +165,7 @@ public sealed class TravelMapSettings
     public int WaypointLabelMode { get; set; }
 
     /// <summary>The player's spawn point (moved by sleeping in a bed) on the maps.</summary>
-    public bool ShowSpawnMarker { get; set; } = true;
+    public bool ShowSpawnMarker { get; set; }
 
     /// <summary>Switch the maps to the cave view underground and back to the surface outside.</summary>
     public bool AutoCaveView { get; set; }

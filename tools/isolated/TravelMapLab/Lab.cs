@@ -155,6 +155,14 @@ public class Lab : ModLoader
             lastFrame = now;
             if (now - began > 900) throw new TimeoutException("lab timed out");
             PinClock();
+            // A fresh profile every run: what the player sees before the script touches the settings, noted
+            // once the player and the map component exist.
+            if (!notedStartSettings && data?.ComponentPlayer?.Entity?.FindComponent<TravelMapComponent>(true) is { } startMap
+                && Field<TravelMapSettings>(startMap, "_settings") is { } start)
+            {
+                notedStartSettings = true;
+                notes.Add($"settings at start: look {start.MapLook}, spawn marker {start.ShowSpawnMarker}, height arrows {start.ShowCreatureHeightArrows}");
+            }
             script ??= (mode switch
             {
                 "touch" => Touch(),
@@ -1497,6 +1505,7 @@ public class Lab : ModLoader
         throw new MissingMethodException("no usable GameManager.LoadProject: " + notes[^1]);
     }
 
+    static bool notedStartSettings;
     static TravelMapComponent Map => data.ComponentPlayer.Entity.FindComponent<TravelMapComponent>(true);
 
     static T Field<T>(object owner, string name) =>
