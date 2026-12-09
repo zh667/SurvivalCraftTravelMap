@@ -152,6 +152,19 @@ public sealed class TravelMapComponent : Component, IUpdateable, IDrawable
     // recorded again; see WatchModifiedChunks.
     private readonly Dictionary<TerrainChunkCoordinate, (int Counter, double Requested)> _chunkModifications = [];
     private const double ModifiedChunkDebounceSeconds = 3;
+
+    // Each loaded chunk the map watches settle (2026-12-09): the chunk object (a new one each time
+    // it loads), its modification counter when first seen, and whether it is marked held loaded on
+    // the map (MapTile.SetChunkLoaded).
+    private readonly Dictionary<TerrainChunkCoordinate, (TerrainChunk Chunk, int Counter, bool Marked)> _loadedChunkWatch = [];
+    private readonly List<TerrainChunkCoordinate> _unloadedChunks = [];
+
+    // Marks waiting for the next sweep, per tile: chunks to mark held loaded and let go. Applied a
+    // tile at a time, so a tile whose chunks settle over many frames is drawn again once.
+    private readonly Dictionary<(int TileX, int TileZ), (ushort Loaded, ushort LetGo)> _pendingChunkMarks = [];
+    private readonly List<(int TileX, int TileZ)> _appliedChunkMarks = [];
+    private double _nextUnloadSweep;
+    private const double UnloadSweepSeconds = 1;
     private bool _isActive;
     private bool _persistenceWarningShown;
 
@@ -1459,6 +1472,7 @@ public sealed class TravelMapComponent : Component, IUpdateable, IDrawable
 
             var coordinate = new TerrainChunkCoordinate(chunk.Coords.X, chunk.Coords.Y);
             var counter = chunk.ModificationCounter;
+            WatchSettling(chunk, coordinate, counter);
             if (!_chunkModifications.TryGetValue(coordinate, out var seen))
             {
                 _chunkModifications[coordinate] = (counter, double.NegativeInfinity);
@@ -1472,6 +1486,138 @@ public sealed class TravelMapComponent : Component, IUpdateable, IDrawable
 
             _chunkModifications[coordinate] = (counter, now);
             _explorationScheduler.RequestRecord(coordinate);
+        }
+
+        if (now >= _nextUnloadSweep)
+        {
+            _nextUnloadSweep = now + UnloadSweepSeconds;
+            ForgetUnloadedChunks();
+        }
+    }
+
+    /// <summary>
+    /// Marks a loaded chunk held loaded, so the map shows it as recorded rather than as the season
+    /// would have it: here the game thaws a loaded chunk only as the blocks scanner passes, and
+    /// never as it loads (2026-12-09). Marking costs no sampling. Chunks the game lets go are
+    /// unmarked about a second later (<see cref="ForgetUnloadedChunks"/>).
+    /// </summary>
+    private void WatchSettling(TerrainChunk chunk, TerrainChunkCoordinate coordinate, int counter)
+    {
+        if (_tileStore is not { } store || !MapSeason.Current.PredictsFreezing)
+        {
+            // Without seasons (Static environment) the map shows every chunk as recorded anyway.
+            return;
+        }
+
+        // This edition's terrain updater raises no ChunkInitialized: nothing freezes, thaws or
+        // snows a chunk as it loads, so a readable chunk is settled.
+        var settled = true;
+        bool record;
+        if (_loadedChunkWatch.TryGetValue(coordinate, out var watched) && ReferenceEquals(watched.Chunk, chunk))
+        {
+            if (watched.Marked || !settled)
+            {
+                return;
+            }
+
+            record = counter != watched.Counter;
+        }
+        else if (!settled)
+        {
+            _loadedChunkWatch[coordinate] = (chunk, counter, false);
+            return;
+        }
+        else
+        {
+            record = false;
+        }
+
+        if (record)
+        {
+            // Recorded as it now stands, and so marked loaded (ExplorationRecorder asks the same);
+            // a letting go of the chunk's last load still waiting must not undo that.
+            _explorationScheduler.RequestRecord(coordinate);
+            CancelChunkLetGo(coordinate);
+        }
+        else
+        {
+            // Loading changed nothing, so what the map shows meanwhile is what is there: the mark
+            // can wait for the next sweep.
+            QueueChunkMark(coordinate, loaded: true);
+        }
+
+        _loadedChunkWatch[coordinate] = (chunk, counter, true);
+    }
+
+    /// <summary>
+    /// Unmarks the chunks the game has let go: they will freeze and snow as they load again, so the
+    /// map shows them as the season will have them then.
+    /// </summary>
+    private void ForgetUnloadedChunks()
+    {
+        _unloadedChunks.Clear();
+        foreach (var (coordinate, watched) in _loadedChunkWatch)
+        {
+            if (!ReferenceEquals(Terrain.Terrain.GetChunkAtCoords(coordinate.X, coordinate.Z), watched.Chunk))
+            {
+                _unloadedChunks.Add(coordinate);
+            }
+        }
+
+        foreach (var coordinate in _unloadedChunks)
+        {
+            if (_loadedChunkWatch[coordinate].Marked)
+            {
+                QueueChunkMark(coordinate, loaded: false);
+            }
+
+            _loadedChunkWatch.Remove(coordinate);
+        }
+
+        ApplyChunkMarks();
+    }
+
+    private void QueueChunkMark(TerrainChunkCoordinate coordinate, bool loaded)
+    {
+        var tile = TileCoordinate.FromWorld(coordinate.OriginX, coordinate.OriginZ);
+        var bit = (ushort)(1 << MapTile.GetChunkBit(tile.LocalX, tile.LocalZ));
+        var (marked, letGo) = _pendingChunkMarks.GetValueOrDefault((tile.TileX, tile.TileZ));
+        _pendingChunkMarks[(tile.TileX, tile.TileZ)] = loaded
+            ? ((ushort)(marked | bit), (ushort)(letGo & ~bit))
+            : ((ushort)(marked & ~bit), (ushort)(letGo | bit));
+    }
+
+    private void CancelChunkLetGo(TerrainChunkCoordinate coordinate)
+    {
+        var tile = TileCoordinate.FromWorld(coordinate.OriginX, coordinate.OriginZ);
+        if (_pendingChunkMarks.TryGetValue((tile.TileX, tile.TileZ), out var marks))
+        {
+            var bit = (ushort)(1 << MapTile.GetChunkBit(tile.LocalX, tile.LocalZ));
+            _pendingChunkMarks[(tile.TileX, tile.TileZ)] = (marks.Loaded, (ushort)(marks.LetGo & ~bit));
+        }
+    }
+
+    private void ApplyChunkMarks()
+    {
+        if (_tileStore is not { } store)
+        {
+            _pendingChunkMarks.Clear();
+            return;
+        }
+
+        _appliedChunkMarks.Clear();
+        foreach (var (tile, marks) in _pendingChunkMarks)
+        {
+            // A tile the store cannot take now keeps its marks for the next sweep.
+            if (store.SetChunksLoaded(tile.TileX, tile.TileZ, marks.Loaded, marks.LetGo) == TileMutationAdmission.Acquired)
+            {
+                _appliedChunkMarks.Add(tile);
+            }
+        }
+
+        foreach (var tile in _appliedChunkMarks)
+        {
+            _pendingChunkMarks.Remove(tile);
         }
     }
 

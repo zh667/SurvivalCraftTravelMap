@@ -40,6 +40,14 @@ public sealed class MapTile
     // rays reach explored.
     private ushort _provisionalReliefChunks;
 
+    // One bit per chunk the game holds loaded, recorded after its load-time freeze and snow
+    // (2026-12-09). The game freezes, thaws and snows a chunk as it loads, and while it stays loaded
+    // only as snow falls or the blocks scanner passes; so a loaded chunk is shown as recorded, its
+    // snow and ice as seen, and only one the game has let go is shown as the season will have it
+    // when the player gets there (MapSeason). Kept by the store across reloads of the tile; never
+    // saved, since every chunk loads afresh with the world.
+    private ushort _loadedChunks;
+
     public MapTile(int tileX, int tileZ)
         : this(
             tileX,
@@ -209,6 +217,11 @@ public sealed class MapTile
     /// at all (2026-12-09: chunks recorded again while the player slept, their grass and water
     /// ticking over, flashed light and back).
     /// </param>
+    /// <param name="loaded">
+    /// For the chunks the region covers whole: true when the game holds them loaded and has done
+    /// their load-time freeze and snow (shown as recorded, see <see cref="SetChunkLoaded"/>), false
+    /// when not yet, null to leave as it was.
+    /// </param>
     /// <returns>Whether anything changed (the tile's version moved).</returns>
     public bool SetRegion(
         int x,
@@ -219,7 +232,8 @@ public sealed class MapTile
         ReadOnlySpan<byte> heightShades,
         ReadOnlySpan<byte> seasons,
         ReadOnlySpan<MapRelief> relief,
-        bool reliefComplete = true)
+        bool reliefComplete = true,
+        bool? loaded = null)
     {
         if ((uint)x >= Size)
         {
@@ -341,6 +355,14 @@ public sealed class MapTile
 
             var covered = (ushort)GetFullyCoveredChunkMask(x, z, endX, endZ);
             var stale = (ushort)(_staleShadeChunks & ~covered);
+            var loadedChunks = loaded switch
+            {
+                true => (ushort)(_loadedChunks | covered),
+                false => (ushort)(_loadedChunks & ~covered),
+                _ => _loadedChunks,
+            };
+            changed |= ShowsSeasonsDifferently((ushort)(loadedChunks ^ _loadedChunks));
+            _loadedChunks = loadedChunks;
             if (keepLight && !changed && stale == _staleShadeChunks)
             {
                 // Recorded again exactly as it was: its light stands as worked out.
@@ -370,15 +392,138 @@ public sealed class MapTile
         var pixelIndex = GetPixelIndex(x, z);
         lock (_sync)
         {
-            return TryGetTerrainPixelCore(
+            if (!TryGetTerrainPixelCore(
                 _explored,
                 _colors,
                 _heightShades,
                 _seasons,
                 _relief,
                 pixelIndex,
-                out pixel);
+                out pixel))
+            {
+                return false;
+            }
+
+            if ((_loadedChunks & (1 << GetChunkBit(x, z))) != 0)
+            {
+                pixel = pixel with { Season = MapSeasonCode.ToSample(MapSeasonCode.AsSeen(_seasons[pixelIndex])) };
+            }
+
+            return true;
         }
+    }
+
+    /// <summary>
+    /// Marks the 16 x 16 chunk at local (<paramref name="x"/>, <paramref name="z"/>) as held loaded
+    /// by the game, settled after its load-time freeze and snow (shown with its snow and ice as
+    /// recorded), or as let go (shown as the season will have it when it loads again).
+    /// </summary>
+    /// <returns>Whether the map shows anything differently (the tile's version moved).</returns>
+    public bool SetChunkLoaded(int x, int z, bool loaded)
+    {
+        var bit = (ushort)(1 << GetChunkBit(x, z));
+        return loaded ? SetChunksLoaded(bit, 0) : SetChunksLoaded(0, bit);
+    }
+
+    /// <summary>
+    /// Marks the chunks of <paramref name="loaded"/> held loaded and those of
+    /// <paramref name="letGo"/> let go (bit = chunkZ * 4 + chunkX), all at once.
+    /// </summary>
+    /// <returns>Whether the map shows anything differently (the tile's version moved).</returns>
+    internal bool SetChunksLoaded(ushort loaded, ushort letGo)
+    {
+        lock (_sync)
+        {
+            var loadedChunks = (ushort)((_loadedChunks | loaded) & ~letGo);
+            var moved = (ushort)(loadedChunks ^ _loadedChunks);
+            _loadedChunks = loadedChunks;
+            if (moved == 0 || !ShowsSeasonsDifferently(moved))
+            {
+                return false;
+            }
+
+            _version++;
+            return true;
+        }
+    }
+
+    public bool IsChunkLoaded(int x, int z)
+    {
+        var bit = 1 << GetChunkBit(x, z);
+        lock (_sync)
+        {
+            return (_loadedChunks & bit) != 0;
+        }
+    }
+
+    internal ushort LoadedChunks
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _loadedChunks;
+            }
+        }
+    }
+
+    /// <summary>The loaded chunks of a tile read afresh from disk, as the store last knew them.</summary>
+    internal void RestoreLoadedChunks(ushort loadedChunks)
+    {
+        lock (_sync)
+        {
+            _loadedChunks = loadedChunks;
+        }
+    }
+
+    /// <summary>Whether any explored pixel of these chunks looks different seen than predicted.</summary>
+    private bool ShowsSeasonsDifferently(ushort chunks)
+    {
+        for (var bit = 0; chunks != 0; bit++, chunks >>= 1)
+        {
+            if ((chunks & 1) == 0)
+            {
+                continue;
+            }
+
+            var originX = (bit % ChunksPerSide) * ChunkSize;
+            var originZ = (bit / ChunksPerSide) * ChunkSize;
+            for (var localZ = 0; localZ < ChunkSize; localZ++)
+            {
+                var rowStart = ((originZ + localZ) * Size) + originX;
+                for (var localX = 0; localX < ChunkSize; localX++)
+                {
+                    var code = _seasons[rowStart + localX];
+                    if (MapSeasonCode.AsSeen(code) != code
+                        && (_explored[(rowStart + localX) >> 3] & (1 << ((rowStart + localX) & 7))) != 0)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>The tile's season codes as the map shows them: loaded chunks as recorded.</summary>
+    private byte[] SeasonsAsShown()
+    {
+        var seasons = (byte[])_seasons.Clone();
+        if (_loadedChunks == 0)
+        {
+            return seasons;
+        }
+
+        for (var index = 0; index < seasons.Length; index++)
+        {
+            if ((_loadedChunks & (1 << GetChunkBit(index % Size, index / Size))) != 0)
+            {
+                seasons[index] = MapSeasonCode.AsSeen(seasons[index]);
+            }
+        }
+
+        return seasons;
     }
 
     /// <summary>
@@ -646,7 +791,7 @@ public sealed class MapTile
                     (byte[])_explored.Clone(),
                     (byte[])_colors.Clone(),
                     (byte[])_heightShades.Clone(),
-                    (byte[])_seasons.Clone(),
+                    SeasonsAsShown(),
                     (byte[])_relief.Clone()));
         }
     }

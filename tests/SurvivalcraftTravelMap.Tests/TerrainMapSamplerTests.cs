@@ -751,6 +751,16 @@ internal sealed class FakeTerrainMapSource(
 
     internal Dictionary<int, Rgba32> TextureColors { get; } = [];
 
+    /// <summary>What <see cref="IsChunkSettled"/> answers (the game done with a chunk's load-time snow).</summary>
+    internal bool Settled { get; set; }
+
+    /// <summary>What <see cref="CanHoldSnow"/> answers for every cell.</summary>
+    internal bool HoldsSnow { get; set; }
+
+    public bool IsChunkSettled(TerrainChunkCoordinate chunk) => Settled;
+
+    public bool CanHoldSnow(int x, int y, int z) => HoldsSnow;
+
     public bool TryGetBlockTextureColor(int content, out Rgba32 color) =>
         TextureColors.TryGetValue(content, out color);
 

@@ -79,6 +79,9 @@ public sealed class ExplorationRecorder(
         Span<byte> heightShades = stackalloc byte[TerrainChunkCoordinate.PixelCount];
         Span<byte> seasons = stackalloc byte[TerrainChunkCoordinate.PixelCount];
         Span<MapRelief> relief = stackalloc MapRelief[TerrainChunkCoordinate.PixelCount];
+        // Asked before sampling, so a chunk taken as settled is recorded with the game's load-time
+        // snow; one not settled yet is recorded again once it is (the component watches for it).
+        var settled = _sampler.IsChunkSettled(chunk);
         if (!_sampler.TrySampleChunk(chunk, colors, heightShades, seasons, relief))
         {
             return ExplorationRecordResult.NotReady;
@@ -104,7 +107,8 @@ public sealed class ExplorationRecorder(
                 heightShades,
                 seasons,
                 relief,
-                reliefComplete: false);
+                reliefComplete: false,
+                loaded: settled);
             admittedLease.Unchanged = !changed;
         }
 

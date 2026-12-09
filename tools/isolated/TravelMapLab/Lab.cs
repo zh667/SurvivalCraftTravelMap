@@ -135,6 +135,15 @@ public class Lab : ModLoader
         checks.Add(description);
     }
 
+    // A check that lets the run go on to its later steps (for a negative control); the run fails at its end.
+    static readonly List<string> softFailures = [];
+
+    static void SoftCheck(bool ok, string description)
+    {
+        if (ok) checks.Add(description);
+        else softFailures.Add("FAILED: " + description);
+    }
+
     static void Frame()
     {
         try
@@ -159,10 +168,13 @@ public class Lab : ModLoader
                 "settings" => SettingsBatch(),
                 "zoom" => ZoomMode(),
                 "sleep" => SleepMode(),
+                "snowload" => SnowLoad(),
+                "travel" => Travel(),
                 _ => Season(),
             }).GetEnumerator();
             if (!script.MoveNext())
             {
+                if (softFailures.Count > 0) throw new Exception(string.Join(" | ", softFailures));
                 Finish(new { passed = true, mode, checks, metrics, notes, longFrames });
                 return;
             }
@@ -1667,10 +1679,17 @@ public class Lab : ModLoader
     {
         for (var z = center.Y - radius; z <= center.Y + radius; z += 16)
         for (var x = center.X - radius; x <= center.X + radius; x += 16)
+        {
+            // The game loads only chunks whose centre lies within 64 blocks (VisibilityRange 64): the square's corners
+            // reach past that from some spawn points, and their chunks never load (2026-12-09).
+            var centreX = ((x >> 4) * 16) + 8 - center.X;
+            var centreZ = ((z >> 4) * 16) + 8 - center.Y;
+            if ((centreX * centreX) + (centreZ * centreZ) > 62 * 62) continue;
             // Freezing and snowing happen when the chunk initialises, long before it is fully lit; on 1.9.5.1 some chunks
             // under a player hovering high up stayed short of Valid for minutes, so wait only until the surface is readable
             // (the threshold the map itself records at).
             if (terrain.Terrain.GetChunkAtCell(x, z) is not { } chunk || chunk.State < TerrainChunkState.InvalidPropagatedLight) return false;
+        }
         return true;
     }
 
@@ -1705,6 +1724,140 @@ public class Lab : ModLoader
         notes.Add("mismatch groups: " + string.Join(" | ", groups.OrderByDescending(g => g.Value).Take(14).Select(g => $"{g.Value}x {g.Key}")));
         landRatio = landTotal == 0 ? 0 : landAgree / (double)landTotal;
         return total == 0 ? 0 : agree / (double)total;
+    }
+
+    // ---- snow on load ----------------------------------------------------------------------
+    //   "snowload": the plugin edition snows a chunk as it loads (weather effects on) or while it snows, so a chunk that
+    //               stays loaded when winter comes stays bare until snow falls. Record in summer, turn winter in place
+    //               with no snowfall: the map must show the loaded ground bare, there and after a short teleport that
+    //               keeps it loaded; away until it unloads, the map must predict the snow, and on return the reloaded
+    //               ground must match.
+
+    static IEnumerable<bool> SnowLoad()
+    {
+        foreach (var x in EnterWorld(Summer)) yield return x;
+        var info = GameManager.Project.FindSubsystem<SubsystemGameInfo>(true);
+        var terrain = GameManager.Project.FindSubsystem<SubsystemTerrain>(true);
+        var weather = GameManager.Project.FindSubsystem<SubsystemWeather>(true);
+        void Dry()
+        {
+            weather.m_precipitationStartTime = double.PositiveInfinity;
+            weather.m_precipitationEndTime = double.PositiveInfinity;
+            weather.PrecipitationIntensity = 0f;
+        }
+
+        Dry();
+        var spawn = data.ComponentPlayer.ComponentBody.Position;
+        var home = new Point2((int)MathF.Floor(spawn.X), (int)MathF.Floor(spawn.Z));
+        notes.Add($"spawn {home.X},{home.Y}");
+        foreach (var x in Until(() => RecordedCount(home, 40) > 0.9 * 81 * 81, 120, "summer recording around spawn")) { Dry(); yield return x; }
+        foreach (var x in Seconds(3, Dry)) yield return x;
+
+        // Winter in place: the chunks stay loaded and no snow falls.
+        info.WorldSettings.TimeOfYear = Winter;
+        foreach (var x in Until(() => MapSeason.Current.Temperature == -24, 10, "winter season on the map")) { Dry(); yield return x; }
+        foreach (var x in Seconds(8, Dry)) yield return x;
+        var here = RegionPixels(home, 40);
+        metrics["inPlace_landPixels"] = here.Count(p => p.Kind == (int)MapSeasonKind.Land);
+        metrics["inPlace_shownFrozen"] = here.Count(p => IsFrozenOnMap(p, MapSeason.Current));
+        Agreement(here, MapSeason.Current, out var hereDetail, out var hereLand);
+        metrics["inPlace_agreement"] = hereDetail;
+        SoftCheck(hereLand >= 0.99, $"winter in place, no snowfall: the map shows the loaded ground as it is ({hereDetail})");
+        Shot("winter_in_place_minimap");
+        yield return true;
+        OpenLargeMap(new Vector2(home.X, home.Y));
+        foreach (var x in Seconds(3, Dry)) yield return x;
+        Shot("winter_in_place_largemap");
+        yield return true;
+        CloseLargeMap();
+
+        // A short teleport: the ground there was loaded all along.
+        var near = new Point2(home.X + 24, home.Y + 8);
+        Teleport(new Vector3(near.X + 0.5f, 150, near.Y + 0.5f));
+        foreach (var x in Seconds(5, Dry)) yield return x;
+        Agreement(RegionPixels(near, 24), MapSeason.Current, out var nearDetail, out var nearLand);
+        metrics["near_agreement"] = nearDetail;
+        SoftCheck(nearLand >= 0.99, $"short teleport within view: the map shows the ground there as it is ({nearDetail})");
+
+        // Away until the region unloads: it will snow as it loads again.
+        Teleport(new Vector3(home.X + 3000, 150, home.Y));
+        foreach (var x in Until(() => terrain.Terrain.GetChunkAtCell(home.X, home.Y) == null, 120, "region unloaded")) { Dry(); yield return x; }
+        foreach (var x in Seconds(4, Dry)) yield return x;
+        var predicted = RegionPixels(home, 40);
+        var land = predicted.Count(p => p.Kind == (int)MapSeasonKind.Land);
+        var landShownFrozen = predicted.Count(p => p.Kind == (int)MapSeasonKind.Land && IsFrozenOnMap(p, MapSeason.Current));
+        metrics["away_land"] = land;
+        metrics["away_landShownFrozen"] = landShownFrozen;
+#if TM_NET
+        // This edition snows nothing as a chunk loads: the bare ground stays bare on return.
+        SoftCheck(landShownFrozen == 0, $"from afar the map shows no snow the game will not lay ({landShownFrozen}/{land})");
+#else
+        SoftCheck(landShownFrozen > land / 2, $"from afar the map shows snow on the land that will load snowed ({landShownFrozen}/{land})");
+#endif
+        OpenLargeMap(new Vector2(home.X, home.Y));
+        foreach (var x in Seconds(3, Dry)) yield return x;
+        Shot("away_largemap");
+        yield return true;
+        CloseLargeMap();
+
+        Teleport(new Vector3(home.X + 0.5f, 150, home.Y + 0.5f));
+        var started = Time.RealTime;
+        while (!ColumnsReady(terrain, home, 40))
+        {
+            if (Time.RealTime - started > 180) throw new TimeoutException("region reloaded");
+            Dry();
+            yield return true;
+        }
+
+        foreach (var x in Seconds(4, Dry)) yield return x;
+        Agreement(predicted, MapSeason.Current, out var backDetail, out var backLand);
+        metrics["back_predicted_agreement"] = backDetail;
+        SoftCheck(backLand >= 0.99, $"back after the reload: the snow predicted from afar is there ({backDetail})");
+        Agreement(RegionPixels(home, 40), MapSeason.Current, out var nowDetail, out var nowLand);
+        metrics["back_now_agreement"] = nowDetail;
+        SoftCheck(nowLand >= 0.99, $"back after the reload: the map shows the ground as it is ({nowDetail})");
+        Shot("back_minimap");
+        yield return true;
+    }
+
+    // ---- travel ----------------------------------------------------------------------------
+    //   "travel": in winter, fly 30 s east at 12 blocks a second over new land, then 30 s back over what was just
+    //             explored, minimap on screen: frame times, chunk records and map versions per leg (for comparing
+    //             packages; the loaded-chunk marks of 2026-12-09 cost no sampling, only redraws).
+
+    static IEnumerable<bool> Travel()
+    {
+        foreach (var x in EnterWorld(Winter)) yield return x;
+        var body = data.ComponentPlayer.ComponentBody;
+        var spawn = body.Position;
+        var home = new Point2((int)MathF.Floor(spawn.X), (int)MathF.Floor(spawn.Z));
+        foreach (var x in Until(() => RecordedCount(home, 40) > 0.9 * 81 * 81, 120, "recording around spawn")) yield return x;
+        foreach (var x in Seconds(5)) yield return x;
+        var storeVersion = typeof(ExplorationTileStore).GetProperty("MutationVersion", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)!;
+        long Versions() => (long)storeVersion.GetValue(Store)!;
+        var from = (float)home.X;
+        foreach (var (direction, leg) in new[] { (1f, "out"), (-1f, "back") })
+        {
+            lock (RecordCountPatch.Counts) RecordCountPatch.Counts.Clear();
+            var versions = Versions();
+            frameLog = [];
+            var started = Time.RealTime;
+            while (Time.RealTime - started < 30)
+            {
+                body.Position = new Vector3(from + (direction * 12f * (float)(Time.RealTime - started)), 110f, home.Y + 0.5f);
+                body.Velocity = Vector3.Zero;
+                yield return true;
+            }
+
+            from = body.Position.X;
+            metrics[$"{leg}_frames"] = Stats(frameLog);
+            frameLog = null;
+            metrics[$"{leg}_mapVersions"] = Versions() - versions;
+            lock (RecordCountPatch.Counts) metrics[$"{leg}_records"] = new Dictionary<string, int>(RecordCountPatch.Counts);
+            Shot($"travel_{leg}");
+            yield return true;
+            foreach (var x in Seconds(3)) yield return x;
+        }
     }
 
     // ---- shading ---------------------------------------------------------------------------

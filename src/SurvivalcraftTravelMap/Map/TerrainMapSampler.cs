@@ -7,6 +7,13 @@ public interface ITerrainMapSource
     bool IsChunkSurfaceReady(TerrainChunkCoordinate chunk) =>
         IsColumnReady(chunk.OriginX, chunk.OriginZ);
 
+    /// <summary>
+    /// Whether the game holds the chunk loaded and has done what it does to a chunk as it loads
+    /// (freezing, thawing and snowing it for the season): from then on it changes only as snow
+    /// falls or blocks change, so the map shows it as recorded. False when not known.
+    /// </summary>
+    bool IsChunkSettled(TerrainChunkCoordinate chunk) => false;
+
     int GetTopHeight(int x, int z);
 
     int GetContent(int x, int y, int z);
@@ -99,6 +106,9 @@ public sealed class TerrainMapSampler
 {
     private readonly ITerrainMapSource _terrain;
     private readonly IReadOnlyDictionary<int, BlockPixelData> _blockPixels;
+
+    /// <summary>See <see cref="ITerrainMapSource.IsChunkSettled"/>.</summary>
+    public bool IsChunkSettled(TerrainChunkCoordinate chunk) => _terrain.IsChunkSettled(chunk);
 
     public TerrainMapSampler(ITerrainMapSource terrain, Stream blockPixelJson)
         : this(terrain, BlockPixelData.LoadDictionary(blockPixelJson))

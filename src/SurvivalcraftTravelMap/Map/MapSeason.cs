@@ -80,6 +80,15 @@ public static class MapSeasonCode
 
     public static MapSeasonKind GetKind(byte code) => (MapSeasonKind)(code >> 6);
 
+    /// <summary>
+    /// The code that shows a pixel just as it was recorded whatever the season: frozen for good
+    /// where snow or ice was seen, never where none was. For chunks the game holds loaded, which
+    /// it freezes and snows only as it loads them (or as snow falls), not as the season turns.
+    /// </summary>
+    public static byte AsSeen(byte code) => GetKind(code) is MapSeasonKind.Land or MapSeasonKind.Water
+        ? Create(GetKind(code), WasObservedFrozen(code), WasObservedFrozen(code) ? MaximumLimit : MinimumLimit)
+        : code;
+
     public static bool WasObservedFrozen(byte code) => (code & 0x20) != 0;
 
     public static int GetLimit(byte code) => (code & 0x1F) - LimitOffset;

@@ -19,6 +19,12 @@ public sealed class SurvivalcraftTerrainMapSource(SubsystemTerrain terrain) : IT
         _terrain.Terrain.GetChunkAtCell(chunk.OriginX, chunk.OriginZ) is { } terrainChunk
         && IsSurfaceReadable(terrainChunk.State);
 
+    /// <summary>
+    /// Readable: this edition's terrain updater raises no ChunkInitialized, so nothing freezes,
+    /// thaws or snows a chunk as it loads.
+    /// </summary>
+    public bool IsChunkSettled(TerrainChunkCoordinate chunk) => IsChunkSurfaceReady(chunk);
+
     internal static bool IsSurfaceReadable(TerrainChunkState state) =>
         state >= TerrainChunkState.InvalidPropagatedLight;
 

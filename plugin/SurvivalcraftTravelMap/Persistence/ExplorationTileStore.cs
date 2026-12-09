@@ -18,6 +18,10 @@ public sealed class ExplorationTileStore
     private const int KnownTileSuperCellSize = 16;
     private readonly Dictionary<SuperCellKey, HashSet<TileKey>> _knownTileGrid = [];
     private readonly Dictionary<TileKey, long> _tileMutationVersions = [];
+
+    // MapTile.LoadedChunks of every tile with any, so a tile dropped from the cache and read again
+    // still shows its loaded chunks as recorded. Never saved.
+    private readonly Dictionary<TileKey, ushort> _loadedChunks = [];
     private readonly Func<string, MapTile, CancellationToken, Task> _writeTile;
     private readonly bool _mirrorLegacyHeightShades;
     private long _tileMaterializations;
@@ -563,6 +567,65 @@ public sealed class ExplorationTileStore
         }
     }
 
+    /// <summary>Whether the chunk at local pixel (x, z) is marked held loaded (<see cref="MapTile.SetChunkLoaded"/>).</summary>
+    public bool IsChunkLoaded(int tileX, int tileZ, int x, int z)
+    {
+        var bit = 1 << MapTile.GetChunkBit(x, z);
+        lock (_sync)
+        {
+            return _loadedChunks.TryGetValue(new TileKey(tileX, tileZ), out var loaded) && (loaded & bit) != 0;
+        }
+    }
+
+    /// <summary>
+    /// Marks the chunk at local pixel (x, z) held loaded by the game or let go
+    /// (<see cref="MapTile.SetChunkLoaded"/>); the map is drawn again only where that shows.
+    /// </summary>
+    public TileMutationAdmission SetChunkLoaded(int tileX, int tileZ, int x, int z, bool loaded)
+    {
+        var bit = (ushort)(1 << MapTile.GetChunkBit(x, z));
+        return loaded ? SetChunksLoaded(tileX, tileZ, bit, 0) : SetChunksLoaded(tileX, tileZ, 0, bit);
+    }
+
+    /// <summary>
+    /// Marks chunks of one tile held loaded (<paramref name="loaded"/>) and let go
+    /// (<paramref name="letGo"/>) in one change, so the tile is drawn again at most once.
+    /// </summary>
+    public TileMutationAdmission SetChunksLoaded(int tileX, int tileZ, ushort loaded, ushort letGo)
+    {
+        var key = new TileKey(tileX, tileZ);
+        lock (_sync)
+        {
+            if (!_cache.ContainsKey(key) && !_knownTiles.Contains(key))
+            {
+                // Nothing recorded there: no tile to load. Remember the marks for when one is made.
+                var next = (ushort)((_loadedChunks.GetValueOrDefault(key) | loaded) & ~letGo);
+                if (next != 0)
+                {
+                    _loadedChunks[key] = next;
+                }
+                else
+                {
+                    _loadedChunks.Remove(key);
+                }
+
+                return TileMutationAdmission.Acquired;
+            }
+        }
+
+        if (TryAcquireMutation(tileX, tileZ, out var lease) != TileMutationAdmission.Acquired)
+        {
+            return TileMutationAdmission.Pressure;
+        }
+
+        using (lease!)
+        {
+            lease.Unchanged = !lease.Tile.SetChunksLoaded(loaded, letGo);
+        }
+
+        return TileMutationAdmission.Acquired;
+    }
+
     public TileMutationAdmission TryAcquireMutation(
         int tileX,
         int tileZ,
@@ -715,6 +778,20 @@ public sealed class ExplorationTileStore
 
     private MapTile Load(TileKey key)
     {
+        var tile = LoadFromDisk(key);
+        lock (_sync)
+        {
+            if (_loadedChunks.TryGetValue(key, out var loaded))
+            {
+                tile.RestoreLoadedChunks(loaded);
+            }
+        }
+
+        return tile;
+    }
+
+    private MapTile LoadFromDisk(TileKey key)
+    {
         _tileMaterializations++;
         _fileProbeCount++;
         var path = GetPath(key);
@@ -831,6 +908,16 @@ public sealed class ExplorationTileStore
     {
         lock (_sync)
         {
+            var loaded = entry.Tile.LoadedChunks;
+            if (loaded != 0)
+            {
+                _loadedChunks[key] = loaded;
+            }
+            else
+            {
+                _loadedChunks.Remove(key);
+            }
+
             if (unchanged)
             {
                 // Nothing was written: the map need not be drawn again, nor the tile saved again,

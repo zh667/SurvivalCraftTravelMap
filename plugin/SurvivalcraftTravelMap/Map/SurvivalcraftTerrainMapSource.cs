@@ -19,6 +19,14 @@ public sealed class SurvivalcraftTerrainMapSource(SubsystemTerrain terrain) : IT
         _terrain.Terrain.GetChunkAtCell(chunk.OriginX, chunk.OriginZ) is { } terrainChunk
         && IsSurfaceReadable(terrainChunk.State);
 
+    /// <summary>
+    /// Readable, and through the game's load-time freeze, thaw and snow (SubsystemWeather runs it
+    /// on ChunkInitialized, raised as the updater notifies the block behaviours).
+    /// </summary>
+    public bool IsChunkSettled(TerrainChunkCoordinate chunk) =>
+        _terrain.Terrain.GetChunkAtCoords(chunk.X, chunk.Z) is { AreBehaviorsNotified: true } terrainChunk
+        && IsSurfaceReadable(terrainChunk.State);
+
     internal static bool IsSurfaceReadable(TerrainChunkState state) =>
         state >= TerrainChunkState.InvalidPropagatedLight;
 
