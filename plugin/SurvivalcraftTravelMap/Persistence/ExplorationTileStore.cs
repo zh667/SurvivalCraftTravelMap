@@ -785,9 +785,53 @@ public sealed class ExplorationTileStore
             {
                 tile.RestoreLoadedChunks(loaded);
             }
+
+            RepairSnowSeams(key, tile);
         }
 
         return tile;
+    }
+
+    /// <summary>
+    /// Works out again the slope shades a snowfield's chunk edges were recorded with before 3.0.0
+    /// (see <see cref="MapTile.RepairSnowSeams()"/>): inside a tile as it loads, and along its
+    /// border with each neighbouring tile already in memory. Nothing is written to disk; a tile
+    /// loaded again is repaired again. Changed tiles get a new mutation version so pictures painted
+    /// from them before are painted again.
+    /// </summary>
+    private static readonly (int X, int Z)[] NeighbourSteps = [(-1, 0), (1, 0), (0, -1), (0, 1)];
+
+    private void RepairSnowSeams(TileKey key, MapTile tile)
+    {
+        var changed = tile.RepairSnowSeams();
+        foreach (var (dx, dz) in NeighbourSteps)
+        {
+            var neighbourKey = new TileKey(key.X + dx, key.Z + dz);
+            if (!_cache.TryGetValue(neighbourKey, out var neighbour))
+            {
+                continue;
+            }
+
+            var first = dx < 0 || dz < 0 ? neighbour.Tile : tile;
+            var second = ReferenceEquals(first, tile) ? neighbour.Tile : tile;
+            var neighbourVersion = neighbour.Tile.Version;
+            var tileVersion = tile.Version;
+            if (MapTile.RepairSnowSeams(first, second, alongX: dz != 0))
+            {
+                changed |= tile.Version != tileVersion;
+                if (neighbour.Tile.Version != neighbourVersion)
+                {
+                    _mutationVersion++;
+                    _tileMutationVersions[neighbourKey] = _mutationVersion;
+                }
+            }
+        }
+
+        if (changed)
+        {
+            _mutationVersion++;
+            _tileMutationVersions[key] = _mutationVersion;
+        }
     }
 
     private MapTile LoadFromDisk(TileKey key)

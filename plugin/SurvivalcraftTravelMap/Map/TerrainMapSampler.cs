@@ -635,8 +635,21 @@ public sealed class TerrainMapSampler
         }
     }
 
-    private int? TryGetSolidHeight(int x, int z) =>
-        _terrain.TryGetSolidHeight(x, z, out var height) ? height : null;
+    /// <summary>
+    /// A neighbouring column's height for the slope shading across a chunk edge, measured the way
+    /// <see cref="SampleCore"/> records its own columns: on the ground under a snow layer. Taking the
+    /// snow's top instead put a one-block step along every chunk edge of a snowfield, a 16-block grid
+    /// on the map (user report, 2026-12-09).
+    /// </summary>
+    private int? TryGetSolidHeight(int x, int z)
+    {
+        if (!_terrain.TryGetSolidHeight(x, z, out var height))
+        {
+            return null;
+        }
+
+        return height > 0 && _terrain.GetContent(x, height, z) == SnowContent ? height - 1 : height;
+    }
 
     internal static int GetTemperatureAdjustmentAtHeight(int y) =>
         (int)Math.Round(y > 64

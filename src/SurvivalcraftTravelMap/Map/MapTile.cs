@@ -596,6 +596,143 @@ public sealed class MapTile
         }
     }
 
+    // ---- Snow seams (2026-12-09). Until 3.0.0 the slope shade of a chunk's edge pixels took the
+    // neighbouring chunk's height with its snow layer on, its own columns without: every chunk edge
+    // of a snowfield had a one-block step, a 16-block grid on the map. Recorded tiles keep the bad
+    // shades; these work the edge shades out again from the heights the tiles hold (2.9.1+), where
+    // snow lay. A stored Neutral shade is left alone: cross plants are recorded Neutral on purpose.
+
+    /// <summary>Repairs the snow seams on chunk edges inside the tile (not along its own border).</summary>
+    /// <returns>Whether anything changed (the tile's version moved).</returns>
+    internal bool RepairSnowSeams()
+    {
+        lock (_sync)
+        {
+            var changed = false;
+            for (var z = 1; z < Size - 1; z++)
+            {
+                var edgeRow = (z & (ChunkSize - 1)) is 0 or ChunkSize - 1;
+                for (var x = 1; x < Size - 1; x++)
+                {
+                    if (edgeRow || (x & (ChunkSize - 1)) is 0 or ChunkSize - 1)
+                    {
+                        changed |= RepairSeamPixel(this, x, z, this, x - 1, z, this, x, z - 1, this, x + 1, z, this, x, z + 1);
+                    }
+                }
+            }
+
+            if (changed)
+            {
+                _version++;
+            }
+
+            return changed;
+        }
+    }
+
+    /// <summary>
+    /// Repairs the snow seams along the border two neighbouring tiles share: <paramref name="first"/>
+    /// west of <paramref name="second"/> (<paramref name="alongX"/> false) or north of it (true).
+    /// The border's two end pixels need a third tile and stay as they are.
+    /// </summary>
+    internal static bool RepairSnowSeams(MapTile first, MapTile second, bool alongX)
+    {
+        var (a, b) = (first.TileX, first.TileZ).CompareTo((second.TileX, second.TileZ)) < 0 ? (first, second) : (second, first);
+        lock (a._sync)
+        lock (b._sync)
+        {
+            var firstChanged = false;
+            var secondChanged = false;
+            for (var i = 1; i < Size - 1; i++)
+            {
+                if (alongX)
+                {
+                    // first's bottom row (z = 63) meets second's top row (z = 0).
+                    firstChanged |= RepairSeamPixel(first, i, Size - 1, first, i - 1, Size - 1, first, i, Size - 2, first, i + 1, Size - 1, second, i, 0);
+                    secondChanged |= RepairSeamPixel(second, i, 0, second, i - 1, 0, first, i, Size - 1, second, i + 1, 0, second, i, 1);
+                }
+                else
+                {
+                    // first's right column (x = 63) meets second's left column (x = 0).
+                    firstChanged |= RepairSeamPixel(first, Size - 1, i, first, Size - 2, i, first, Size - 1, i - 1, second, 0, i, first, Size - 1, i + 1);
+                    secondChanged |= RepairSeamPixel(second, 0, i, first, Size - 1, i, second, 0, i - 1, second, 1, i, second, 0, i + 1);
+                }
+            }
+
+            if (firstChanged)
+            {
+                first._version++;
+            }
+
+            if (secondChanged)
+            {
+                second._version++;
+            }
+
+            return firstChanged || secondChanged;
+        }
+    }
+
+    private static bool RepairSeamPixel(
+        MapTile tile, int x, int z,
+        MapTile westTile, int westX, int westZ,
+        MapTile northTile, int northX, int northZ,
+        MapTile eastTile, int eastX, int eastZ,
+        MapTile southTile, int southX, int southZ)
+    {
+        var index = (z * Size) + x;
+        var stored = tile._heightShades[index];
+        if (stored is TerrainHeightShading.Unknown or TerrainHeightShading.Neutral
+            || !tile.TryGetSeamHeight(index, out var center))
+        {
+            return false;
+        }
+
+        var snow = tile.HasSnowAt(index)
+            || westTile.HasSnowAt((westZ * Size) + westX)
+            || northTile.HasSnowAt((northZ * Size) + northX)
+            || eastTile.HasSnowAt((eastZ * Size) + eastX)
+            || southTile.HasSnowAt((southZ * Size) + southX);
+        if (!snow)
+        {
+            return false;
+        }
+
+        // Every neighbour's height must be on the map: one not explored may have been loaded in the
+        // game when the pixel was recorded, its height then read right, and can't be read again.
+        if (!westTile.TryGetSeamHeight((westZ * Size) + westX, out var west)
+            || !northTile.TryGetSeamHeight((northZ * Size) + northX, out var north)
+            || !eastTile.TryGetSeamHeight((eastZ * Size) + eastX, out var east)
+            || !southTile.TryGetSeamHeight((southZ * Size) + southX, out var south))
+        {
+            return false;
+        }
+
+        var shade = TerrainHeightShading.Calculate(west, north, east, south, center);
+        if (shade == stored)
+        {
+            return false;
+        }
+
+        tile._heightShades[index] = shade;
+        return true;
+    }
+
+    private bool TryGetSeamHeight(int index, out int height)
+    {
+        var encoded = _relief[index * MapRelief.ByteCount];
+        height = encoded - 1;
+        return encoded != 0 && (_explored[index >> 3] & (1 << (index & 7))) != 0;
+    }
+
+    private bool HasSnowAt(int index)
+    {
+        var code = _seasons[index];
+        return MapSeasonCode.GetKind(code) == MapSeasonKind.Land
+            && MapSeasonCode.WasObservedFrozen(code)
+            && (_explored[index >> 3] & (1 << (index & 7))) != 0;
+    }
+
     /// <summary>True while the chunk at local pixel (x, z) has relief not yet worked out from all the land around it.</summary>
     public bool IsChunkReliefProvisional(int x, int z)
     {

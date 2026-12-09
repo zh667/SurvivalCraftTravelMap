@@ -178,6 +178,9 @@ public class Lab : ModLoader
                 "sleep" => SleepMode(),
                 "snowload" => SnowLoad(),
                 "travel" => Travel(),
+                "snowlook" => SnowLook(),
+                "seam-old" => SeamOld(),
+                "seam-new" => SeamNew(),
                 _ => Season(),
             }).GetEnumerator();
             if (!script.MoveNext())
@@ -1741,6 +1744,147 @@ public class Lab : ModLoader
     //               with no snowfall: the map must show the loaded ground bare, there and after a short teleport that
     //               keeps it loaded; away until it unloads, the map must predict the snow, and on return the reloaded
     //               ground must match.
+
+    // ---- snowlook: how snow looks on the maps, as seen (loaded) and as predicted (unloaded), light on and off ----
+    static IEnumerable<bool> SnowLook()
+    {
+        foreach (var x in EnterWorld(Winter)) yield return x;
+        var weather = GameManager.Project.FindSubsystem<SubsystemWeather>(true);
+        void Dry()
+        {
+            weather.m_precipitationStartTime = double.PositiveInfinity;
+            weather.m_precipitationEndTime = double.PositiveInfinity;
+            weather.PrecipitationIntensity = 0f;
+        }
+
+        Dry();
+        var settings = Field<TravelMapSettings>(Map, "_settings");
+        var spawn = data.ComponentPlayer.ComponentBody.Position;
+        var home = new Point2((int)MathF.Floor(spawn.X), (int)MathF.Floor(spawn.Z));
+        notes.Add($"spawn {home.X},{home.Y}");
+        foreach (var x in Until(() => RecordedCount(home, 40) > 0.9 * 81 * 81, 120, "winter recording around spawn")) { Dry(); yield return x; }
+        foreach (var x in Seconds(4, Dry)) yield return x;
+        var seen = RegionPixels(home, 40);
+        metrics["seen_frozen"] = seen.Count(p => IsFrozenOnMap(p, MapSeason.Current));
+        metrics["seen_pixels"] = seen.Count;
+        metrics["seen_seam"] = SeamStrength("seen", seen);
+
+        IEnumerable<bool> Pictures(string tag)
+        {
+            foreach (var look in new[] { MapLook.Shaded, MapLook.Flat })
+            {
+                settings.MapLook = look;
+                foreach (var x in Seconds(2, Dry)) yield return x;
+                Shot($"{tag}_{look}_minimap");
+                yield return true;
+                foreach (var zoom in new[] { 1f, 0.5f, 0.25f })
+                {
+                    phase = $"{tag} {look} {zoom}";
+                    var dialog = OpenLargeMap(new Vector2(home.X + 0.5f, home.Y + 0.5f));
+                    FieldOrNull(dialog, "_settings")!.GetType().GetProperty("LargeMapBlocksPerPixel")!.SetValue(FieldOrNull(dialog, "_settings"), zoom);
+                    foreach (var x in Seconds(1, Dry)) yield return x;
+                    dialog.GetType().GetMethod("ResetToWorld")!.Invoke(dialog, [new System.Numerics.Vector2(home.X + 0.5f, home.Y + 0.5f)]);
+                    foreach (var x in Seconds(4, Dry)) yield return x;
+                    Shot($"{tag}_{look}_large_{zoom:0.00}");
+                    yield return true;
+                    CloseLargeMap();
+                    foreach (var x in Seconds(1, Dry)) yield return x;
+                }
+            }
+        }
+
+        foreach (var x in Pictures("seen")) yield return x;
+
+        // Far away: home is unloaded and drawn as predicted.
+        Teleport(new Vector3(home.X + 3000.5f, 150, home.Y + 0.5f));
+        foreach (var x in Seconds(15, Dry)) yield return x;
+        var predicted = RegionPixels(home, 40);
+        metrics["predicted_frozen"] = predicted.Count(p => IsFrozenOnMap(p, MapSeason.Current));
+        foreach (var x in Pictures("predicted")) yield return x;
+        Teleport(new Vector3(home.X + 0.5f, 150, home.Y + 0.5f));
+        foreach (var x in Seconds(15, Dry)) yield return x;
+        Shot("back_world");
+        yield return true;
+    }
+
+    /// <summary>
+    /// Stored slope shade by position inside the chunk (0..15) for land the map shows frozen, noted
+    /// per row and column; returns the largest gap between an edge position's mean and the
+    /// interior's. Before 3.0.0 snowfields were recorded with a step on every chunk edge (about 7
+    /// to 12); flat-again ground is near 0.
+    /// </summary>
+    static double SeamStrength(string tag, List<RegionPixel> pixels)
+    {
+        var frozen = pixels.Where(p => IsFrozenOnMap(p, MapSeason.Current) && p.Pixel.HeightShade != 0).ToList();
+        if (frozen.Count == 0) return 0;
+        var worst = 0.0;
+        foreach (var (axis, pos) in new (string, Func<RegionPixel, int>)[] { ("x", p => p.X & 15), ("z", p => p.Z & 15) })
+        {
+            var means = Enumerable.Range(0, 16).Select(i => frozen.Where(p => pos(p) == i).Select(p => (double)p.Pixel.HeightShade).DefaultIfEmpty(double.NaN).Average()).ToArray();
+            var interior = means.Skip(2).Take(12).Where(m => !double.IsNaN(m)).DefaultIfEmpty(128).Average();
+            foreach (var edge in new[] { means[0], means[15] })
+            {
+                if (!double.IsNaN(edge)) worst = Math.Max(worst, Math.Abs(edge - interior));
+            }
+
+            notes.Add($"{tag} shade by {axis} in chunk: {string.Join(" ", means.Select(m => double.IsNaN(m) ? "-" : m.ToString("0")))}");
+        }
+
+        return Math.Round(worst, 1);
+    }
+
+    static string SeamFile => Path.Combine(LabDirectory, "lab-seam.json");
+
+    // ---- seam-old / seam-new: a snowfield recorded by an older package, read again by this one ----
+    static IEnumerable<bool> SeamOld()
+    {
+        foreach (var x in EnterWorld(Winter)) yield return x;
+        var weather = GameManager.Project.FindSubsystem<SubsystemWeather>(true);
+        void Dry()
+        {
+            weather.m_precipitationStartTime = double.PositiveInfinity;
+            weather.m_precipitationEndTime = double.PositiveInfinity;
+            weather.PrecipitationIntensity = 0f;
+        }
+
+        Dry();
+        var spawn = data.ComponentPlayer.ComponentBody.Position;
+        var home = new Point2((int)MathF.Floor(spawn.X), (int)MathF.Floor(spawn.Z));
+        foreach (var x in Until(() => RecordedCount(home, 40) > 0.9 * 81 * 81, 120, "winter recording around spawn")) { Dry(); yield return x; }
+        foreach (var x in Seconds(4, Dry)) yield return x;
+        metrics["recorded_seam"] = SeamStrength("recorded", RegionPixels(home, 40));
+
+        // Save with the player far away: home is unloaded when the world reopens.
+        Teleport(new Vector3(home.X + 3000.5f, 150, home.Y + 0.5f));
+        foreach (var x in Seconds(10, Dry)) yield return x;
+        GameManager.SaveProject(true, false);
+        foreach (var x in Seconds(2)) yield return x;
+        File.WriteAllText(SeamFile, JsonSerializer.Serialize(new { home = new[] { home.X, home.Y } }));
+    }
+
+    static IEnumerable<bool> SeamNew()
+    {
+        var site = JsonDocument.Parse(File.ReadAllText(SeamFile)).RootElement;
+        var home = new Point2(site.GetProperty("home")[0].GetInt32(), site.GetProperty("home")[1].GetInt32());
+        foreach (var x in EnterWorld(Winter, existing: true)) yield return x;
+        foreach (var x in Seconds(5)) yield return x;
+        var player = data.ComponentPlayer.ComponentBody.Position;
+        notes.Add($"player at {player}, home {home.X},{home.Y}");
+        Check(Vector2.Distance(new Vector2(player.X, player.Z), new Vector2(home.X, home.Y)) > 1000, "the player reopens far from home");
+        RegionPixels(home, 40);   // loads the tiles around home: each repaired as it loads, borders once both are in
+        var reread = RegionPixels(home, 40);
+        metrics["reread_seam"] = SeamStrength("reread", reread);
+        Check((double)metrics["reread_seam"] < 3, $"the snowfield recorded before is flat again on chunk edges (seam {metrics["reread_seam"]})");
+        var dialog = OpenLargeMap(new Vector2(home.X + 0.5f, home.Y + 0.5f));
+        var mapSettings = FieldOrNull(dialog, "_settings")!;
+        mapSettings.GetType().GetProperty("LargeMapBlocksPerPixel")!.SetValue(mapSettings, 0.5f);
+        foreach (var x in Seconds(1)) yield return x;
+        dialog.GetType().GetMethod("ResetToWorld")!.Invoke(dialog, [new System.Numerics.Vector2(home.X + 0.5f, home.Y + 0.5f)]);
+        foreach (var x in Seconds(4)) yield return x;
+        Shot("seam_new_large");
+        yield return true;
+        CloseLargeMap();
+    }
 
     static IEnumerable<bool> SnowLoad()
     {

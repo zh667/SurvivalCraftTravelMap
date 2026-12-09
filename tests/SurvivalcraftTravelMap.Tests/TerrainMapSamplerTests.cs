@@ -68,7 +68,8 @@ public sealed class TerrainMapSamplerTests
             from localX in Enumerable.Range(0, TerrainChunkCoordinate.Size)
             select (chunk.OriginX + localX, chunk.OriginZ + localZ),
             source.SampledColumns);
-        Assert.Equal(TerrainChunkCoordinate.PixelCount, source.ContentCalls.Count);
+        // One read a column, plus one for each neighbour across the four edges (snow layer or not).
+        Assert.Equal(TerrainChunkCoordinate.PixelCount + (4 * TerrainChunkCoordinate.Size), source.ContentCalls.Count);
         Assert.All(destination, color => Assert.Equal(new Rgba32(10, 20, 30, 255), color));
     }
 
@@ -94,6 +95,29 @@ public sealed class TerrainMapSamplerTests
         Assert.True(sampled);
         Assert.DoesNotContain(TerrainHeightShading.Unknown, heightShades);
         Assert.Contains(heightShades, shade => shade > TerrainHeightShading.Neutral);
+    }
+
+    [Fact]
+    public void Snow_across_a_chunk_edge_leaves_flat_ground_flat()
+    {
+        // Flat ground at 64 under a snow layer at 65, on this chunk and all around it. The chunk's own
+        // columns are recorded without the snow; the neighbours read across its edges must be too, or
+        // each edge column takes a one-block step and snowfields show a 16-block grid (user, 2026-12-09).
+        var source = new FakeTerrainMapSource(topHeight: 65, defaultContent: 2);
+        for (var z = -1; z <= TerrainChunkCoordinate.Size; z++)
+        {
+            for (var x = -1; x <= TerrainChunkCoordinate.Size; x++)
+            {
+                source.SetContent(x, 65, z, TerrainMapSampler.SnowContent);
+            }
+        }
+
+        var sampler = new TerrainMapSampler(source, CreatePixelData());
+        var colors = new Rgba32[TerrainChunkCoordinate.PixelCount];
+        var heightShades = new byte[TerrainChunkCoordinate.PixelCount];
+
+        Assert.True(sampler.TrySampleChunk(new TerrainChunkCoordinate(0, 0), colors, heightShades));
+        Assert.All(heightShades, shade => Assert.Equal(TerrainHeightShading.Neutral, shade));
     }
 
     [Fact]
@@ -822,6 +846,14 @@ internal sealed class FakeTerrainMapSource(
     public bool IsFoliage(int content) => FoliageContents.Contains(content);
 
     public bool IsTreeTrunk(int content) => TrunkContents.Contains(content);
+
+    /// <summary>A column's top as the game source gives it: snow layers included, cross plants not.</summary>
+    public bool TryGetSolidHeight(int x, int z, out int height)
+    {
+        var top = _topHeights.GetValueOrDefault((x, z), topHeight);
+        height = CrossPlantContents.Contains(_contents.GetValueOrDefault((x, top, z), defaultContent)) ? Math.Max(0, top - 1) : top;
+        return isReady;
+    }
 
     /// <summary>The relief's view of the terrain around a chunk: the same heights, without logging reads.</summary>
     public bool TryGetSurfaceColumn(int x, int z, out int height, out int emittedLight)
