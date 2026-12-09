@@ -178,7 +178,7 @@ def snapshot_user_data():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--mode', choices=['season', 'touch', 'markers', 'shading', 'upgrade-old', 'upgrade-new', 'attack', 'look', 'colorcheck', 'settings', 'zoom', 'sleep', 'snowload', 'travel'], required=True)
+    ap.add_argument('--mode', choices=['season', 'touch', 'markers', 'shading', 'upgrade-old', 'upgrade-new', 'attack', 'look', 'colorcheck', 'settings', 'zoom', 'sleep', 'snowload', 'travel', 'snowlook', 'seam-old', 'seam-new'], required=True)
     ap.add_argument('--source', choices=SOURCES, default='1.9.3.1')
     ap.add_argument('--package')
     ap.add_argument('--label', default='')
@@ -190,12 +190,13 @@ def main():
     current = ROOT / 'pkg' / ('SurvivalcraftTravelMap.netmod' if net else 'SurvivalcraftTravelMap.scmod')
     source, package = SOURCES[a.source], Path(a.package) if a.package else current
     upgrade = a.mode.startswith('upgrade')
+    reopen = a.mode in ('upgrade-new', 'seam-new')   # reopens the world the -old mode left
     if net:
         runtime = ROOT / 'runtime-net'
-        if runtime.exists() and a.mode != 'upgrade-new':
+        if runtime.exists() and not reopen:
             shutil.rmtree(runtime)   # fresh worlds and settings every run (upgrade-new reopens upgrade-old's world)
     else:
-        kind = 'upgrade' if upgrade else a.mode
+        kind = 'upgrade' if upgrade else 'seam' if a.mode.startswith('seam') else a.mode
         runtime = ROOT / f"runtime-{kind}-{a.source}{'-' + a.label if a.label else ''}"
     mods = runtime / ('NetMods' if net else 'Mods')
     mods.mkdir(parents=True, exist_ok=True)
@@ -257,11 +258,11 @@ def main():
     (runtime / 'lab-package-version.txt').write_text(info['Version'], encoding='ascii')
     worlds = runtime / 'doc' / 'Worlds'
     assert ROOT in worlds.parents
-    if worlds.exists() and not net and a.mode != 'upgrade-new': shutil.rmtree(worlds)
+    if worlds.exists() and not net and not reopen: shutil.rmtree(worlds)
     if a.mode == 'upgrade-old' and (runtime / 'lab-site.json').exists(): (runtime / 'lab-site.json').unlink()
     # The lab redirects data:/ here on the plugin edition (see IsolatedDataDirectory in Lab.cs).
     isolated_data = runtime / 'isolated-data'
-    if isolated_data.exists() and a.mode != 'upgrade-new': shutil.rmtree(isolated_data)
+    if isolated_data.exists() and not reopen: shutil.rmtree(isolated_data)
     res = runtime / 'lab-result.json'
     if res.exists(): res.unlink()
     shots = runtime / 'ScreenCapture'
